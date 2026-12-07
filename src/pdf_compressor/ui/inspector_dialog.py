@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 
 from pdf_compressor.core.analyzer import analyze_size_breakdown, classify_page
 from pdf_compressor.core.engine_acrobat_max import compress_single_page_preview
+from pdf_compressor.core.estimator import estimate_output_size
 from pdf_compressor.core.models import (
     BREAKDOWN_CATEGORIES,
     CompressionSettings,
@@ -42,9 +43,11 @@ from pdf_compressor.core.models import (
     PageClassification,
     PageOverride,
     SizeBreakdown,
+    SizeEstimate,
     ToolPaths,
     format_bytes,
 )
+from pdf_compressor.core.tools import CancellationToken, CancelledError
 from pdf_compressor.ui.theme import CATEGORY_COLORS
 
 
@@ -109,6 +112,50 @@ class _SinglePagePreviewWorker(QThread):
             self.preview_ready.emit(b"", None, 0, 0, time.perf_counter() - t0, str(exc))
 
 
+class _EstimateWorker(QThread):
+    progress_updated = Signal(float, str)
+    estimate_ready = Signal(object, str)  # (SizeEstimate | None, error_msg)
+
+    def __init__(
+        self,
+        input_path: str,
+        settings: CompressionSettings,
+        tool_paths: ToolPaths,
+        password: str,
+        existing_classifications: dict[int, PageClassification],
+    ) -> None:
+        super().__init__()
+        self.input_path = input_path
+        self.settings = settings
+        self.tool_paths = tool_paths
+        self.password = password
+        self.existing_classifications = existing_classifications
+        self.token = CancellationToken()
+
+    def cancel(self) -> None:
+        self.token.cancel()
+
+    def run(self) -> None:
+        try:
+            est = estimate_output_size(
+                self.input_path,
+                self.settings,
+                tool_paths=self.tool_paths,
+                password=self.password,
+                existing_classifications=self.existing_classifications,
+                token=self.token,
+                progress_cb=lambda frac, msg: self.progress_updated.emit(frac, msg),
+            )
+            if self.token.is_cancelled:
+                return
+            self.estimate_ready.emit(est, est.error)
+        except CancelledError:
+            return
+        except Exception as exc:
+            if not self.token.is_cancelled:
+                self.estimate_ready.emit(None, str(exc))
+
+
 class StackedBarChartWidget(QWidget):
     """Custom QPainter stacked horizontal bar chart comparing Before vs After PDF byte categories."""
 
@@ -117,10 +164,18 @@ class StackedBarChartWidget(QWidget):
         self.setMinimumHeight(145)
         self._before: SizeBreakdown | None = None
         self._after: SizeBreakdown | None = None
+        self._after_label: str = "After"
 
-    def set_breakdowns(self, before: SizeBreakdown | None, after: SizeBreakdown | None) -> None:
+    def set_breakdowns(
+        self,
+        before: SizeBreakdown | None,
+        after: SizeBreakdown | None,
+        *,
+        after_label: str = "After",
+    ) -> None:
         self._before = before
         self._after = after
+        self._after_label = after_label
         self.update()
 
     def paintEvent(self, _event) -> None:
@@ -178,7 +233,7 @@ class StackedBarChartWidget(QWidget):
 
         _draw_row("Before", self._before, 14)
         if self._after:
-            _draw_row("After", self._after, 50)
+            _draw_row(self._after_label, self._after, 50)
             legend_y = 92
         else:
             legend_y = 56
@@ -438,14 +493,20 @@ class InspectorDialog(QDialog):
         self._after_doc: fitz.Document | None = None
         self._preview_doc: fitz.Document | None = None
         self._preview_page_index: int = -1
+        self._before_bd: SizeBreakdown | None = None
+        self._after_bd: SizeBreakdown | None = None
+        self._last_estimate: SizeEstimate | None = None
         self._analyze_worker: _AnalyzeWorker | None = None
         self._preview_worker: _SinglePagePreviewWorker | None = None
+        self._estimate_worker: _EstimateWorker | None = None
 
         self.setWindowTitle(f"PDF Inspector — {Path(job.input_path).name}")
         self.resize(1120, 760)
 
         root = QVBoxLayout(self)
         root.setSpacing(8)
+
+        root.addWidget(self._build_estimate_bar())
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_visual_tab(), "Visual Compare && Per-Page Overrides")
@@ -468,6 +529,41 @@ class InspectorDialog(QDialog):
     # ------------------------------------------------------------------
     # Tab Builders
     # ------------------------------------------------------------------
+
+    def _build_estimate_bar(self) -> QFrame:
+        bar = QFrame()
+        bar.setObjectName("EstimateBar")
+        hl = QHBoxLayout(bar)
+        hl.setContentsMargins(10, 6, 10, 6)
+        hl.setSpacing(10)
+
+        text_col = QVBoxLayout()
+        text_col.setContentsMargins(0, 0, 0, 0)
+        text_col.setSpacing(2)
+
+        self.lbl_estimate_summary = QLabel(
+            "Output Size Estimate: Click 'Estimate Output Size' to project compressed size using sampled pages."
+        )
+        self.lbl_estimate_summary.setWordWrap(True)
+        text_col.addWidget(self.lbl_estimate_summary)
+
+        self.lbl_estimate_detail = QLabel("")
+        self.lbl_estimate_detail.setObjectName("MutedLabel")
+        self.lbl_estimate_detail.setWordWrap(True)
+        self.lbl_estimate_detail.setVisible(False)
+        text_col.addWidget(self.lbl_estimate_detail)
+
+        hl.addLayout(text_col, stretch=1)
+
+        self.btn_estimate = QPushButton("Estimate Output Size")
+        self.btn_estimate.setObjectName("PrimaryButton")
+        self.btn_estimate.setToolTip(
+            "Compress a small representative sample of pages with your current settings & overrides "
+            "to project the full compressed output size."
+        )
+        self.btn_estimate.clicked.connect(self._on_estimate_clicked)
+        hl.addWidget(self.btn_estimate)
+        return bar
 
     def _build_visual_tab(self) -> QWidget:
         w = QWidget()
@@ -613,17 +709,46 @@ class InspectorDialog(QDialog):
         self._analyze_worker.start()
 
     def _on_analysis_done(self, before: SizeBreakdown, after: SizeBreakdown | None) -> None:
+        self._before_bd = before
+        self._after_bd = after
         self.job.before_breakdown = before
         self.job.after_breakdown = after
         for cls in before.page_classifications:
             if cls.page_index not in self._classifications:
                 self._classifications[cls.page_index] = cls
 
-        self.chart.set_breakdowns(before, after)
         if before.error:
             self.lbl_hint.setText(f"Analysis note: {before.error}")
         else:
             self.lbl_hint.setText(f"Optimization Hint: {before.recommendation}")
+
+        self._refresh_breakdown_view()
+        self._update_page_badge(self.spin_page.value() - 1)
+
+    def _refresh_breakdown_view(self) -> None:
+        before = self._before_bd
+        if before is None:
+            return
+
+        after = self._after_bd
+        is_estimated_view = False
+        est = self._last_estimate
+        if after is None and est is not None and not est.error:
+            after = est.to_projected_breakdown(self.job.input_path)
+            is_estimated_view = True
+
+        after_label = "After"
+        if is_estimated_view and est is not None:
+            after_label = "Est. (Exact)" if est.exact else "Est. After"
+            self.bd_table.setHorizontalHeaderLabels(
+                ["Category", "Before", "Before %", after_label, "Est. Delta"]
+            )
+        else:
+            self.bd_table.setHorizontalHeaderLabels(
+                ["Category", "Before", "Before %", "After", "Delta"]
+            )
+
+        self.chart.set_breakdowns(before, after, after_label=after_label)
 
         b_total = max(1, before.file_size)
         for row, cat in enumerate(BREAKDOWN_CATEGORIES):
@@ -632,15 +757,17 @@ class InspectorDialog(QDialog):
             self.bd_table.setItem(row, 0, QTableWidgetItem(cat))
             self.bd_table.setItem(row, 1, QTableWidgetItem(format_bytes(bv)))
             self.bd_table.setItem(row, 2, QTableWidgetItem(f"{(bv / b_total) * 100.0:.1f}%"))
-            self.bd_table.setItem(row, 3, QTableWidgetItem(format_bytes(av) if av is not None else "—"))
             if av is not None:
+                prefix = "~" if (is_estimated_view and est is not None and not est.exact) else ""
+                self.bd_table.setItem(row, 3, QTableWidgetItem(f"{prefix}{format_bytes(av)}"))
                 diff = av - bv
                 sign = "+" if diff > 0 else ""
-                item = QTableWidgetItem(f"{sign}{format_bytes(diff)}")
+                item = QTableWidgetItem(f"{prefix}{sign}{format_bytes(diff)}")
                 if diff < 0:
                     item.setForeground(QColor("#22C55E"))
                 self.bd_table.setItem(row, 4, item)
             else:
+                self.bd_table.setItem(row, 3, QTableWidgetItem("—"))
                 self.bd_table.setItem(row, 4, QTableWidgetItem("—"))
 
         # Total row
@@ -651,16 +778,20 @@ class InspectorDialog(QDialog):
         if after:
             diff = after.file_size - before.file_size
             pct = (diff / max(1, before.file_size)) * 100.0
-            self.bd_table.setItem(r_tot, 3, QTableWidgetItem(format_bytes(after.file_size)))
-            tot_item = QTableWidgetItem(f"{format_bytes(diff)} ({pct:+.1f}%)")
+            if is_estimated_view and est is not None and not est.exact:
+                tot_after_txt = f"~{format_bytes(est.estimated_bytes)} ({format_bytes(est.low_bytes)}–{format_bytes(est.high_bytes)})"
+                tot_delta_txt = f"~{format_bytes(diff)} ({pct:+.1f}%)"
+            else:
+                tot_after_txt = format_bytes(after.file_size)
+                tot_delta_txt = f"{format_bytes(diff)} ({pct:+.1f}%)"
+            self.bd_table.setItem(r_tot, 3, QTableWidgetItem(tot_after_txt))
+            tot_item = QTableWidgetItem(tot_delta_txt)
             if diff < 0:
                 tot_item.setForeground(QColor("#22C55E"))
             self.bd_table.setItem(r_tot, 4, tot_item)
         else:
             self.bd_table.setItem(r_tot, 3, QTableWidgetItem("—"))
             self.bd_table.setItem(r_tot, 4, QTableWidgetItem("—"))
-
-        self._update_page_badge(self.spin_page.value() - 1)
 
     def _load_current_page(self, reset_view: bool = False) -> None:
         if not self._before_doc:
@@ -720,6 +851,110 @@ class InspectorDialog(QDialog):
         self.job.page_overrides = dict(self.overrides)
         self.overrides_updated.emit(self.job.id, dict(self.overrides))
         self._update_page_badge(idx)
+        if self._last_estimate is not None and not (self._estimate_worker and self._estimate_worker.isRunning()):
+            self.lbl_estimate_detail.setText(
+                "Per-page overrides changed — click 'Estimate Output Size' to refresh."
+            )
+            self.lbl_estimate_detail.setVisible(True)
+
+    def _on_estimate_clicked(self) -> None:
+        if self._estimate_worker and self._estimate_worker.isRunning():
+            self._estimate_worker.cancel()
+            self.btn_estimate.setEnabled(False)
+            self.lbl_estimate_summary.setText("Cancelling estimate...")
+            return
+        self._run_size_estimate()
+
+    def _run_size_estimate(self) -> None:
+        self.btn_estimate.setText("Cancel Estimate")
+        self.btn_estimate.setObjectName("DangerButton")
+        self.btn_estimate.style().unpolish(self.btn_estimate)
+        self.btn_estimate.style().polish(self.btn_estimate)
+        self.lbl_estimate_summary.setText("Estimating output size — scanning PDF structure...")
+        self.lbl_estimate_detail.setVisible(False)
+
+        est_settings = self.settings.clone()
+        est_settings.page_overrides = dict(self.overrides)
+
+        self._estimate_worker = _EstimateWorker(
+            input_path=self.job.input_path,
+            settings=est_settings,
+            tool_paths=self.tool_paths,
+            password=self.job.password,
+            existing_classifications=dict(self._classifications),
+        )
+        self._estimate_worker.progress_updated.connect(self._on_estimate_progress)
+        self._estimate_worker.estimate_ready.connect(self._on_estimate_ready)
+        self._estimate_worker.finished.connect(self._on_estimate_thread_finished)
+        self._estimate_worker.start()
+
+    def _on_estimate_progress(self, frac: float, msg: str) -> None:
+        pct = int(round(max(0.0, min(1.0, frac)) * 100))
+        self.lbl_estimate_summary.setText(f"Estimating ({pct}%): {msg}")
+
+    def _reset_estimate_button(self) -> None:
+        self.btn_estimate.setEnabled(True)
+        self.btn_estimate.setText("Estimate Output Size")
+        self.btn_estimate.setObjectName("PrimaryButton")
+        self.btn_estimate.style().unpolish(self.btn_estimate)
+        self.btn_estimate.style().polish(self.btn_estimate)
+
+    def _on_estimate_thread_finished(self) -> None:
+        worker = self._estimate_worker
+        was_cancelled = bool(worker and worker.token.is_cancelled)
+        self._reset_estimate_button()
+        if was_cancelled:
+            self.lbl_estimate_summary.setText(
+                "Estimate cancelled — click 'Estimate Output Size' to run again."
+            )
+
+    def _on_estimate_ready(self, est: SizeEstimate | None, err: str) -> None:
+        self._reset_estimate_button()
+        if err or est is None:
+            self.lbl_estimate_summary.setText(f"Output Size Estimate failed: {err or 'Unknown error'}")
+            self.lbl_estimate_detail.setVisible(False)
+            return
+
+        self._last_estimate = est
+        saved_b = est.estimated_savings_bytes
+        saved_pct = est.estimated_savings_percent
+        if saved_b >= 0:
+            sav_str = f"~{saved_pct:.1f}% saved ({format_bytes(saved_b)})" if not est.exact else f"{saved_pct:.1f}% saved ({format_bytes(saved_b)})"
+        else:
+            sav_str = f"+{format_bytes(-saved_b)} larger"
+
+        if est.exact:
+            summary = (
+                f"Estimated Output (Exact): {format_bytes(est.original_size)} -> "
+                f"{format_bytes(est.estimated_bytes)}  •  {sav_str}  •  "
+                f"all {est.page_count} page(s) tested in {est.duration_sec:.1f}s"
+            )
+        else:
+            summary = (
+                f"Estimated Output: {format_bytes(est.original_size)} -> "
+                f"~{format_bytes(est.estimated_bytes)} ({format_bytes(est.low_bytes)} – {format_bytes(est.high_bytes)})  •  "
+                f"{sav_str}  •  {len(est.sampled_pages)}/{est.page_count} pages sampled in {est.duration_sec:.1f}s"
+            )
+        self.lbl_estimate_summary.setText(summary)
+
+        detail_parts: list[str] = []
+        if est.sampled_pages:
+            pages_1b = ", ".join(str(p + 1) for p in est.sampled_pages)
+            detail_parts.append(f"Sampled pages: {pages_1b}")
+        if est.engine_used:
+            detail_parts.append(f"Engine: {est.engine_used}")
+        if est.stratum_summary and not est.exact:
+            strata_txt = ", ".join(f"{k}: {v}" for k, v in est.stratum_summary.items())
+            detail_parts.append(f"Pages: {strata_txt}")
+        detail_parts.extend(est.notes)
+
+        if detail_parts:
+            self.lbl_estimate_detail.setText("  •  ".join(detail_parts))
+            self.lbl_estimate_detail.setVisible(True)
+        else:
+            self.lbl_estimate_detail.setVisible(False)
+
+        self._refresh_breakdown_view()
 
     def _on_view_mode_toggled(self, checked: bool) -> None:
         self.canvas.set_split_mode(checked)
@@ -776,6 +1011,13 @@ class InspectorDialog(QDialog):
         self._load_current_page(reset_view=False)
 
     def closeEvent(self, event) -> None:
+        if self._estimate_worker is not None and self._estimate_worker.isRunning():
+            self._estimate_worker.cancel()
+            self._estimate_worker.wait(5000)
+        if self._preview_worker is not None and self._preview_worker.isRunning():
+            self._preview_worker.wait(5000)
+        if self._analyze_worker is not None and self._analyze_worker.isRunning():
+            self._analyze_worker.wait(5000)
         for doc in (self._before_doc, self._after_doc, self._preview_doc):
             if doc is not None:
                 try:

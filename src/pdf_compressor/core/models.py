@@ -442,6 +442,45 @@ class SizeBreakdown:
 
 
 @dataclass
+class SizeEstimate:
+    """Projected compressed output size from sampled-page compression."""
+
+    original_size: int
+    estimated_bytes: int
+    low_bytes: int
+    high_bytes: int
+    page_count: int
+    sampled_pages: list[int] = field(default_factory=list)  # 0-based page indices
+    exact: bool = False
+    engine_used: str = ""
+    duration_sec: float = 0.0
+    stratum_summary: dict[str, int] = field(default_factory=dict)
+    category_estimates: dict[str, int] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
+    error: str = ""
+
+    @property
+    def estimated_savings_bytes(self) -> int:
+        return self.original_size - self.estimated_bytes
+
+    @property
+    def estimated_savings_percent(self) -> float:
+        if self.original_size <= 0:
+            return 0.0
+        return (self.estimated_savings_bytes / self.original_size) * 100.0
+
+    def to_projected_breakdown(self, file_path: str = "") -> SizeBreakdown:
+        """Convert category estimates into a `SizeBreakdown` for charting/table display."""
+        cats = {cat: int(self.category_estimates.get(cat, 0)) for cat in BREAKDOWN_CATEGORIES}
+        return SizeBreakdown(
+            file_path=file_path,
+            file_size=self.estimated_bytes,
+            page_count=self.page_count,
+            categories=cats,
+        )
+
+
+@dataclass
 class PassTelemetry:
     """Single iteration telemetry emitted by Target File-Size mode."""
 

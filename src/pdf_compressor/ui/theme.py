@@ -185,6 +185,12 @@ QFrame#NoticeBanner {
     border-radius: 6px;
     padding: 6px 10px;
 }
+QFrame#EstimateBar {
+    background-color: #172033;
+    border: 1px solid #2B426B;
+    border-radius: 6px;
+    padding: 6px 10px;
+}
 QLabel#BadgeLabel {
     background-color: #1E3A5F;
     color: #BFDBFE;
@@ -368,6 +374,12 @@ QSlider::handle:horizontal {
 QFrame#NoticeBanner {
     background-color: #FEF3C7;
     border: 1px solid #F59E0B;
+    border-radius: 6px;
+    padding: 6px 10px;
+}
+QFrame#EstimateBar {
+    background-color: #EFF6FF;
+    border: 1px solid #BFDBFE;
     border-radius: 6px;
     padding: 6px 10px;
 }

@@ -28,6 +28,7 @@ from pdf_compressor.core.engine_acrobat_max import (
     compress_acrobat_max,
     compress_single_page_preview,
 )
+from pdf_compressor.core.estimator import estimate_output_size
 from pdf_compressor.core.models import (
     BinarizeMethod,
     EngineKind,
@@ -757,3 +758,143 @@ def test_keep_original_if_compressed_is_larger_and_preset_store(tmp_path: Path) 
     imported = store.import_preset(exported)
     assert imported.settings.mono.mono_codec == MonoCodec.CCITT
     assert any(p.name == "Archival CCITT G4" for p in store.list_presets())
+
+
+# ---------------------------------------------------------------------------
+# 8. Sampled-Page Output Size Estimator
+# ---------------------------------------------------------------------------
+
+def test_estimator_exact_dry_run_on_small_pdf(tmp_path: Path) -> None:
+    src = tmp_path / "small_2p.pdf"
+    dst = tmp_path / "small_2p_out.pdf"
+    doc = fitz.open()
+    _insert_scanned_page_with_ocr(doc, _make_text_scan_image(600, 800), ocr_text="Page 1 text")
+    _insert_scanned_page_with_ocr(doc, _make_color_photo_image(600, 800), ocr_text="Page 2 photo")
+    doc.save(str(src), deflate=False)
+    doc.close()
+
+    settings = get_builtin_preset("acrobat-max").settings
+    settings.mono.mono_codec = MonoCodec.CCITT
+    settings.structure.linearize = False
+
+    est = estimate_output_size(src, settings, max_sample_pages=5)
+    assert est.error == ""
+    assert est.exact is True
+    assert est.page_count == 2
+    assert est.sampled_pages == [0, 1]
+    assert est.low_bytes == est.estimated_bytes == est.high_bytes
+    assert est.estimated_bytes < est.original_size
+
+    res = compress_pdf(src, dst, settings)
+    assert res.status == JobStatus.DONE
+    # Exact dry-run on <= max_sample_pages should match real output within tiny tolerance
+    assert abs(est.estimated_bytes - res.compressed_size) <= max(512, int(res.compressed_size * 0.02))
+
+
+def test_estimator_stratified_sampling_mixed_pdf_and_pieceinfo(tmp_path: Path) -> None:
+    src = tmp_path / "mixed_10p.pdf"
+    dst = tmp_path / "mixed_10p_out.pdf"
+    doc = fitz.open()
+    # 6 distinct scanned text pages + 2 distinct color photo pages + 2 born-digital vector pages
+    for i in range(6):
+        _insert_scanned_page_with_ocr(
+            doc,
+            _make_text_scan_image(600, 800, dense_lines=16 + i * 2),
+            ocr_text=f"Scanned page {i + 1}",
+        )
+    for i in range(2):
+        photo_img = _make_color_photo_image(600, 800)
+        draw = ImageDraw.Draw(photo_img)
+        draw.rectangle([40 + i * 80, 40, 220 + i * 80, 220], fill=(30 + i * 100, 180, 60))
+        _insert_scanned_page_with_ocr(
+            doc,
+            photo_img,
+            ocr_text=f"Photo page {i + 1}",
+        )
+    for i in range(2):
+        p = doc.new_page(width=595, height=842)
+        p.insert_text((72, 100), f"Born-digital vector page {i + 1}", fontsize=16)
+    doc.save(str(src), deflate=False)
+    doc.close()
+
+    # Inject substantial /PieceInfo bloat (should be predicted as stripped -> 0 bytes)
+    with pikepdf.open(str(src), allow_overwriting_input=True) as pdf:
+        pdf.Root["/PieceInfo"] = pikepdf.Dictionary(
+            Photoshop=pikepdf.Dictionary(Private=pdf.make_indirect(pikepdf.Stream(pdf, b"X" * 200_000)))
+        )
+        pdf.save(str(src))
+
+    settings = get_builtin_preset("acrobat-max").settings
+    settings.mono.mono_codec = MonoCodec.CCITT
+    settings.structure.linearize = False
+
+    est = estimate_output_size(src, settings, max_sample_pages=4)
+    assert est.error == ""
+    assert est.exact is False
+    assert est.page_count == 10
+    assert 3 <= len(est.sampled_pages) <= 4
+    assert est.low_bytes < est.estimated_bytes < est.high_bytes
+    assert est.category_estimates.get("Private App Data (/PieceInfo)", 0) == 0
+    assert len(est.stratum_summary) >= 2
+    assert sum(est.stratum_summary.values()) == 10
+
+    res = compress_pdf(src, dst, settings)
+    assert res.status == JobStatus.DONE
+    # Projection should be close to actual compressed output (not off by large factor)
+    rel_err = abs(est.estimated_bytes - res.compressed_size) / max(1, res.compressed_size)
+    assert rel_err < 0.35, f"Estimate {est.estimated_bytes} vs actual {res.compressed_size} (rel_err={rel_err:.2%})"
+
+
+def test_estimator_shared_objects_not_multiplied_and_error_handling(tmp_path: Path) -> None:
+    # Build a 10-page PDF that shares ONE large image XObject across all 10 pages
+    src = tmp_path / "shared_10p.pdf"
+    dst = tmp_path / "shared_10p_out.pdf"
+    shared_img = _make_color_photo_image(700, 900)
+    buf = io.BytesIO()
+    shared_img.save(buf, format="JPEG", quality=92)
+    jpeg_bytes = buf.getvalue()
+
+    pdf = pikepdf.new()
+    shared_xobj = pdf.make_indirect(
+        pikepdf.Stream(
+            pdf,
+            jpeg_bytes,
+            Type=pikepdf.Name.XObject,
+            Subtype=pikepdf.Name.Image,
+            Width=700,
+            Height=900,
+            ColorSpace=pikepdf.Name.DeviceRGB,
+            BitsPerComponent=8,
+            Filter=pikepdf.Name.DCTDecode,
+        )
+    )
+    for _ in range(10):
+        page = pdf.add_blank_page(page_size=(595, 842))
+        page.obj["/Resources"] = pikepdf.Dictionary(XObject=pikepdf.Dictionary(Im0=shared_xobj))
+        page.obj["/Contents"] = pdf.make_indirect(pikepdf.Stream(pdf, b"q 595 0 0 842 0 0 cm /Im0 Do Q"))
+    pdf.save(str(src))
+    pdf.close()
+
+    settings = get_builtin_preset("lossless").settings
+    settings.structure.linearize = False
+    est = estimate_output_size(src, settings, max_sample_pages=4)
+    assert est.error == ""
+    assert est.exact is False
+    # Because the image is shared, estimated output must stay near original (NOT 10x original!)
+    assert est.estimated_bytes < est.original_size * 1.6
+
+    # Encrypted PDF without password returns clean error
+    enc = tmp_path / "enc_est.pdf"
+    with pikepdf.open(str(src)) as p_in:
+        p_in.save(str(enc), encryption=pikepdf.Encryption(user="pw123", owner="own123"))
+    est_enc = estimate_output_size(enc, settings)
+    assert "Password" in est_enc.error
+
+    # Pre-cancelled token raises CancelledError cleanly
+    tok = CancellationToken()
+    tok.cancel()
+    from pdf_compressor.core.tools import CancelledError
+
+    with pytest.raises(CancelledError):
+        estimate_output_size(src, settings, token=tok)
+

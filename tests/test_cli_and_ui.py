@@ -125,6 +125,23 @@ def test_pyside6_gui_startup_and_ccitt_controls(tmp_path: Path) -> None:
     # Stop background analysis thread cleanly before closing
     if dlg._analyze_worker is not None:
         dlg._analyze_worker.wait(5000)
+    app.processEvents()
+
+    # Trigger Output Size Estimator inside Inspector and verify UI & Breakdown tab update
+    assert dlg.btn_estimate.isEnabled() is True
+    dlg.btn_estimate.click()
+    assert dlg._estimate_worker is not None
+    dlg._estimate_worker.wait(10000)
+    app.processEvents()
+
+    assert dlg._last_estimate is not None
+    assert dlg._last_estimate.error == ""
+    assert dlg._last_estimate.estimated_bytes > 0
+    assert "Estimated Output" in dlg.lbl_estimate_summary.text()
+    # Size Breakdown table should show projected column header when no actual compressed file exists
+    hdr_item = dlg.bd_table.horizontalHeaderItem(3)
+    assert hdr_item is not None and "Est." in hdr_item.text()
+
     dlg.close()
     win.close()
     app.processEvents()
