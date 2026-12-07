@@ -66,6 +66,7 @@ from pdf_compressor.ui.tooltips import (
     PHOTO_CODEC_ITEM_TOOLTIPS,
     SETTINGS_TAB_TOOLTIPS,
     SETTINGS_TOOLTIPS,
+    TOOLTIP_PERSIST_MS,
     build_preset_tooltip,
     format_tooltip,
     set_combo_item_tooltips,
@@ -107,6 +108,10 @@ class SettingsPanel(QWidget):
         self.combo_preset = QComboBox()
         self.combo_preset.currentIndexChanged.connect(self._on_preset_selected)
         set_tooltip(self.combo_preset, SETTINGS_TOOLTIPS["combo_preset"])
+        if self.combo_preset.view() is not None:
+            self.combo_preset.view().setToolTipDuration(TOOLTIP_PERSIST_MS)
+            if self.combo_preset.view().viewport() is not None:
+                self.combo_preset.view().viewport().setToolTipDuration(TOOLTIP_PERSIST_MS)
         row_preset.addWidget(self.combo_preset, stretch=1)
         p_lay.addLayout(row_preset)
 
@@ -200,6 +205,7 @@ class SettingsPanel(QWidget):
         self.tabs.addTab(_wrap_scroll(self._build_structure_tab()), "Structure")
         self.tabs.addTab(_wrap_scroll(self._build_cleanup_tab()), "Cleanup")
         self.tabs.addTab(_wrap_scroll(self._build_output_tools_tab()), "Output && Tools")
+        self.tabs.tabBar().setToolTipDuration(TOOLTIP_PERSIST_MS)
         for idx, tip in SETTINGS_TAB_TOOLTIPS.items():
             self.tabs.setTabToolTip(idx, tip)
         root.addWidget(self.tabs, stretch=1)

@@ -23,6 +23,7 @@ from pdf_compressor.core.models import JobItem, JobStatus, format_bytes
 from pdf_compressor.ui.tooltips import (
     QUEUE_HEADER_TOOLTIPS,
     QUEUE_TOOLTIPS,
+    TOOLTIP_PERSIST_MS,
     build_job_comp_tooltip,
     build_job_name_tooltip,
     build_job_orig_tooltip,
@@ -86,6 +87,9 @@ class QueueWidget(QWidget):
 
         # Queue table
         self.table = QTableWidget(0, 7, self)
+        self.table.setToolTipDuration(TOOLTIP_PERSIST_MS)
+        self.table.viewport().setToolTipDuration(TOOLTIP_PERSIST_MS)
+        self.table.horizontalHeader().setToolTipDuration(TOOLTIP_PERSIST_MS)
         self.table.setHorizontalHeaderLabels(
             ["Filename", "Pages", "Original", "Compressed", "Savings", "Status", "Actions"]
         )

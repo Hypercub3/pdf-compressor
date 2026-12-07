@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 import fitz
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QThread, Signal
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QThread, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -56,6 +56,7 @@ from pdf_compressor.ui.tooltips import (
     INSPECTOR_TAB_TOOLTIPS,
     INSPECTOR_TOOLTIPS,
     OVERRIDE_ITEM_TOOLTIPS,
+    TOOLTIP_PERSIST_MS,
     build_breakdown_category_tooltip,
     build_breakdown_total_tooltip,
     build_page_classification_tooltip,
@@ -217,7 +218,7 @@ class StackedBarChartWidget(QWidget):
         if ev.type() == QEvent.Type.ToolTip and isinstance(ev, QHelpEvent):
             tip = self.tooltip_at(QPointF(ev.pos()))
             if tip:
-                QToolTip.showText(ev.globalPos(), tip, self)
+                QToolTip.showText(ev.globalPos(), tip, self, QRect(), TOOLTIP_PERSIST_MS)
             else:
                 QToolTip.hideText()
                 ev.ignore()
@@ -583,6 +584,7 @@ class InspectorDialog(QDialog):
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_visual_tab(), "Visual Compare && Per-Page Overrides")
         self.tabs.addTab(self._build_breakdown_tab(), "Size Breakdown")
+        self.tabs.tabBar().setToolTipDuration(TOOLTIP_PERSIST_MS)
         for idx, tip in INSPECTOR_TAB_TOOLTIPS.items():
             self.tabs.setTabToolTip(idx, tip)
         root.addWidget(self.tabs, stretch=1)
@@ -758,6 +760,9 @@ class InspectorDialog(QDialog):
 
         # Breakdown Table
         self.bd_table = QTableWidget(len(BREAKDOWN_CATEGORIES) + 1, 5)
+        self.bd_table.setToolTipDuration(TOOLTIP_PERSIST_MS)
+        self.bd_table.viewport().setToolTipDuration(TOOLTIP_PERSIST_MS)
+        self.bd_table.horizontalHeader().setToolTipDuration(TOOLTIP_PERSIST_MS)
         self.bd_table.setHorizontalHeaderLabels(["Category", "Before", "Before %", "After", "Delta"])
         for col, tip in BREAKDOWN_HEADER_TOOLTIPS.items():
             hdr_item = self.bd_table.horizontalHeaderItem(col)

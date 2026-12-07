@@ -240,6 +240,7 @@ def test_pyside6_detailed_hover_tooltips_coverage(tmp_path: Path) -> None:
     from pdf_compressor.ui.inspector_dialog import InspectorDialog
     from pdf_compressor.ui.main_window import MainWindow
     from pdf_compressor.ui.theme import DARK_QSS, LIGHT_QSS, apply_theme
+    from pdf_compressor.ui.tooltips import TOOLTIP_PERSIST_MS
 
     app = QApplication.instance() or QApplication([])
     assert isinstance(app, QApplication)
@@ -277,7 +278,14 @@ def test_pyside6_detailed_hover_tooltips_coverage(tmp_path: Path) -> None:
         assert widget.testAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips), (
             f"Missing WA_AlwaysShowToolTips on {type(widget).__name__}"
         )
+        assert widget.toolTipDuration() == TOOLTIP_PERSIST_MS, (
+            f"Tooltip duration not persistent on {type(widget).__name__}"
+        )
     assert not missing, f"MainWindow controls missing rich tooltips: {missing}"
+
+    assert sp.tabs.tabBar().toolTipDuration() == TOOLTIP_PERSIST_MS
+    assert win.queue_widget.table.toolTipDuration() == TOOLTIP_PERSIST_MS
+    assert win.queue_widget.table.horizontalHeader().toolTipDuration() == TOOLTIP_PERSIST_MS
 
     # Every QComboBox item across SettingsPanel must have a per-item hover tooltip
     for combo in sp.findChildren(QComboBox):

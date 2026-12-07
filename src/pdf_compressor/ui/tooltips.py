@@ -36,6 +36,11 @@ from pdf_compressor.core.models import (
 )
 
 
+# Effectively persistent while hovered (24h in ms; safe 32-bit int for Qt timers).
+# Qt still dismisses immediately when the cursor moves away, clicks, or a key is pressed.
+TOOLTIP_PERSIST_MS: int = 86_400_000
+
+
 # ----------------------------------------------------------------------
 # Rich-Text Tooltip Formatting & Qt Attachment Helpers
 # ----------------------------------------------------------------------
@@ -79,8 +84,9 @@ def format_tooltip(
 
 
 def set_tooltip(widget: QWidget, text: str, *, always_show: bool = True) -> None:
-    """Attach a tooltip to `widget` and allow hover display even when disabled."""
+    """Attach a tooltip to `widget`, keep it visible until leave/key, and allow hover when disabled."""
     widget.setToolTip(text)
+    widget.setToolTipDuration(TOOLTIP_PERSIST_MS)
     if always_show:
         widget.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips, True)
 
@@ -122,6 +128,11 @@ def set_row_tooltip(
 
 def set_combo_item_tooltips(combo: QComboBox, item_tooltips: Mapping[Any, str]) -> None:
     """Attach per-item hover tooltips to every matching dropdown entry of a QComboBox."""
+    view = combo.view()
+    if view is not None:
+        view.setToolTipDuration(TOOLTIP_PERSIST_MS)
+        if view.viewport() is not None:
+            view.viewport().setToolTipDuration(TOOLTIP_PERSIST_MS)
     for idx in range(combo.count()):
         data = combo.itemData(idx)
         tip = item_tooltips.get(data)
