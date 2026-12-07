@@ -20,6 +20,17 @@ from PySide6.QtWidgets import (
 )
 
 from pdf_compressor.core.models import JobItem, JobStatus, format_bytes
+from pdf_compressor.ui.tooltips import (
+    QUEUE_HEADER_TOOLTIPS,
+    QUEUE_TOOLTIPS,
+    build_job_comp_tooltip,
+    build_job_name_tooltip,
+    build_job_orig_tooltip,
+    build_job_pages_tooltip,
+    build_job_savings_tooltip,
+    build_job_status_tooltip,
+    set_tooltip,
+)
 
 STATUS_COLORS: dict[JobStatus, str] = {
     JobStatus.QUEUED: "#94A3B8",
@@ -70,6 +81,7 @@ class QueueWidget(QWidget):
         self.drop_hint.setStyleSheet(
             "border: 1.5px dashed #475569; border-radius: 6px; padding: 10px; font-weight: 500;"
         )
+        set_tooltip(self.drop_hint, QUEUE_TOOLTIPS["drop_hint"])
         layout.addWidget(self.drop_hint)
 
         # Queue table
@@ -77,6 +89,10 @@ class QueueWidget(QWidget):
         self.table.setHorizontalHeaderLabels(
             ["Filename", "Pages", "Original", "Compressed", "Savings", "Status", "Actions"]
         )
+        for col, tip in QUEUE_HEADER_TOOLTIPS.items():
+            hdr_item = self.table.horizontalHeaderItem(col)
+            if hdr_item is not None:
+                hdr_item.setToolTip(tip)
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -102,6 +118,7 @@ class QueueWidget(QWidget):
         summary_bar = QHBoxLayout()
         self.summary_label = QLabel("0 files queued")
         self.summary_label.setObjectName("MutedLabel")
+        set_tooltip(self.summary_label, QUEUE_TOOLTIPS["summary_label"])
         summary_bar.addWidget(self.summary_label)
         summary_bar.addStretch()
         layout.addLayout(summary_bar)
@@ -197,16 +214,18 @@ class QueueWidget(QWidget):
     def _populate_row(self, row: int, job: JobItem) -> None:
         p = Path(job.input_path)
         name_item = QTableWidgetItem(p.name)
-        name_item.setToolTip(job.input_path)
+        name_item.setToolTip(build_job_name_tooltip(job))
         self.table.setItem(row, self.COL_NAME, name_item)
 
         pages_txt = str(job.page_count) if job.page_count > 0 else "—"
         pages_item = QTableWidgetItem(pages_txt)
         pages_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        pages_item.setToolTip(build_job_pages_tooltip(job))
         self.table.setItem(row, self.COL_PAGES, pages_item)
 
         orig_item = QTableWidgetItem(format_bytes(job.original_size) if job.original_size > 0 else "—")
         orig_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        orig_item.setToolTip(build_job_orig_tooltip(job))
         self.table.setItem(row, self.COL_ORIG, orig_item)
 
         if job.compressed_size > 0 and job.status in (JobStatus.DONE, JobStatus.SKIPPED):
@@ -223,23 +242,27 @@ class QueueWidget(QWidget):
 
         comp_item = QTableWidgetItem(comp_txt)
         comp_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        comp_item.setToolTip(build_job_comp_tooltip(job))
         self.table.setItem(row, self.COL_COMP, comp_item)
 
         sav_item = QTableWidgetItem(sav_txt)
         sav_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         if job.status == JobStatus.DONE and job.original_size > job.compressed_size > 0:
             sav_item.setForeground(QColor("#22C55E"))
+        sav_item.setToolTip(build_job_savings_tooltip(job))
         self.table.setItem(row, self.COL_SAVINGS, sav_item)
 
+        status_tip = build_job_status_tooltip(job)
         # Status / inline progress cell
         if job.status in (JobStatus.COMPRESSING, JobStatus.ANALYZING):
             bar = QProgressBar()
             bar.setRange(0, 100)
             bar.setValue(int(round(job.progress * 100)))
             bar.setFormat(f"{job.status.value} {int(round(job.progress * 100))}%")
-            bar.setToolTip(job.status_detail or job.status.value)
+            set_tooltip(bar, status_tip)
             bar.setFixedHeight(22)
             wrap = QWidget()
+            set_tooltip(wrap, status_tip)
             wl = QHBoxLayout(wrap)
             wl.setContentsMargins(4, 4, 4, 4)
             wl.addWidget(bar)
@@ -252,12 +275,7 @@ class QueueWidget(QWidget):
             st_item = QTableWidgetItem(st_text)
             st_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             st_item.setForeground(QColor(STATUS_COLORS.get(job.status, "#94A3B8")))
-            tip = job.status_detail
-            if job.result:
-                tip = job.result.message
-                if job.result.warnings:
-                    tip += "\nWarnings:\n- " + "\n- ".join(job.result.warnings)
-            st_item.setToolTip(tip)
+            st_item.setToolTip(status_tip)
             self.table.setItem(row, self.COL_STATUS, st_item)
 
         # Actions widget
@@ -275,14 +293,14 @@ class QueueWidget(QWidget):
 
         btn_inspect = QPushButton("Inspect")
         btn_inspect.setObjectName("ActionBtn")
-        btn_inspect.setToolTip("Inspect size breakdown, visual diff & per-page overrides")
+        set_tooltip(btn_inspect, QUEUE_TOOLTIPS["row_inspect"])
         btn_inspect.setFixedHeight(26)
         btn_inspect.clicked.connect(lambda _=False, i=jid: self.inspect_requested.emit(i))
         hl.addWidget(btn_inspect)
 
         btn_open = QPushButton("Open")
         btn_open.setObjectName("ActionBtn")
-        btn_open.setToolTip("Open compressed PDF")
+        set_tooltip(btn_open, QUEUE_TOOLTIPS["row_open"])
         btn_open.setFixedHeight(26)
         btn_open.setEnabled(has_output)
         btn_open.clicked.connect(lambda _=False, i=jid: self.open_output_requested.emit(i))
@@ -290,14 +308,14 @@ class QueueWidget(QWidget):
 
         btn_reveal = QPushButton("Folder")
         btn_reveal.setObjectName("ActionBtn")
-        btn_reveal.setToolTip("Reveal in Windows Explorer")
+        set_tooltip(btn_reveal, QUEUE_TOOLTIPS["row_reveal"])
         btn_reveal.setFixedHeight(26)
         btn_reveal.clicked.connect(lambda _=False, i=jid: self.reveal_requested.emit(i))
         hl.addWidget(btn_reveal)
 
         btn_retry = QPushButton("Retry")
         btn_retry.setObjectName("ActionBtn")
-        btn_retry.setToolTip("Reset status to Queued and re-run")
+        set_tooltip(btn_retry, QUEUE_TOOLTIPS["row_retry"])
         btn_retry.setFixedHeight(26)
         btn_retry.setEnabled(job.status in (JobStatus.DONE, JobStatus.ERROR, JobStatus.SKIPPED, JobStatus.CANCELLED))
         btn_retry.clicked.connect(lambda _=False, i=jid: self.retry_requested.emit(i))
@@ -305,7 +323,7 @@ class QueueWidget(QWidget):
 
         btn_rm = QPushButton("×")
         btn_rm.setObjectName("IconBtn")
-        btn_rm.setToolTip("Remove from queue")
+        set_tooltip(btn_rm, QUEUE_TOOLTIPS["row_remove"])
         btn_rm.setFixedSize(26, 26)
         btn_rm.setEnabled(job.status not in (JobStatus.COMPRESSING, JobStatus.ANALYZING))
         btn_rm.clicked.connect(lambda _=False, i=jid: self.remove_requested.emit(i))

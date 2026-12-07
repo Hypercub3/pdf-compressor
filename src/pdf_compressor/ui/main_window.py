@@ -45,6 +45,7 @@ from pdf_compressor.ui.inspector_dialog import InspectorDialog
 from pdf_compressor.ui.queue_widget import QueueWidget
 from pdf_compressor.ui.settings_panel import SettingsPanel
 from pdf_compressor.ui.theme import apply_theme
+from pdf_compressor.ui.tooltips import MAIN_TOOLTIPS, set_tooltip
 
 
 class MainWindow(QMainWindow):
@@ -97,10 +98,12 @@ class MainWindow(QMainWindow):
         self.addToolBar(tb)
 
         self.btn_add_files = QPushButton("Add PDFs")
+        set_tooltip(self.btn_add_files, MAIN_TOOLTIPS["add_files"])
         self.btn_add_files.clicked.connect(self._add_files_dialog)
         tb.addWidget(self.btn_add_files)
 
         self.btn_add_folder = QPushButton("Add Folder")
+        set_tooltip(self.btn_add_folder, MAIN_TOOLTIPS["add_folder"])
         self.btn_add_folder.clicked.connect(self._add_folder_dialog)
         tb.addWidget(self.btn_add_folder)
 
@@ -108,17 +111,20 @@ class MainWindow(QMainWindow):
 
         self.btn_start = QPushButton("Compress Queue")
         self.btn_start.setObjectName("PrimaryButton")
+        set_tooltip(self.btn_start, MAIN_TOOLTIPS["start_batch"])
         self.btn_start.clicked.connect(self._start_batch)
         tb.addWidget(self.btn_start)
 
         self.btn_pause = QPushButton("Pause")
         self.btn_pause.setEnabled(False)
+        set_tooltip(self.btn_pause, MAIN_TOOLTIPS["pause_batch"])
         self.btn_pause.clicked.connect(self._toggle_pause)
         tb.addWidget(self.btn_pause)
 
         self.btn_cancel = QPushButton("Cancel")
         self.btn_cancel.setObjectName("DangerButton")
         self.btn_cancel.setEnabled(False)
+        set_tooltip(self.btn_cancel, MAIN_TOOLTIPS["cancel_batch"])
         self.btn_cancel.clicked.connect(self._cancel_batch)
         tb.addWidget(self.btn_cancel)
 
@@ -126,24 +132,29 @@ class MainWindow(QMainWindow):
 
         self.btn_inspect_sel = QPushButton("Inspect / Compare")
         self.btn_inspect_sel.setEnabled(False)
+        set_tooltip(self.btn_inspect_sel, MAIN_TOOLTIPS["inspect_selected"])
         self.btn_inspect_sel.clicked.connect(self._inspect_selected)
         tb.addWidget(self.btn_inspect_sel)
 
         self.btn_clear_done = QPushButton("Clear Done")
+        set_tooltip(self.btn_clear_done, MAIN_TOOLTIPS["clear_done"])
         self.btn_clear_done.clicked.connect(self._clear_done)
         tb.addWidget(self.btn_clear_done)
 
         self.btn_clear_all = QPushButton("Clear All")
+        set_tooltip(self.btn_clear_all, MAIN_TOOLTIPS["clear_all"])
         self.btn_clear_all.clicked.connect(self._clear_all)
         tb.addWidget(self.btn_clear_all)
 
         tb.addSeparator()
 
-        tb.addWidget(QLabel("  Workers: "))
+        self.lbl_workers = QLabel("  Workers: ")
+        set_tooltip(self.lbl_workers, MAIN_TOOLTIPS["workers"])
+        tb.addWidget(self.lbl_workers)
         self.spin_workers = QSpinBox()
         self.spin_workers.setRange(1, max(1, os.cpu_count() or 8))
         self.spin_workers.setValue(int(prefs.get("workers", default_workers)))
-        self.spin_workers.setToolTip("Number of parallel compression workers")
+        set_tooltip(self.spin_workers, MAIN_TOOLTIPS["workers"])
         tb.addWidget(self.spin_workers)
 
         spacer = QWidget()
@@ -151,6 +162,10 @@ class MainWindow(QMainWindow):
         tb.addWidget(spacer)
 
         self.btn_theme = QPushButton("Light Theme" if self._dark_theme else "Dark Theme")
+        set_tooltip(
+            self.btn_theme,
+            MAIN_TOOLTIPS["theme_to_light"] if self._dark_theme else MAIN_TOOLTIPS["theme_to_dark"],
+        )
         self.btn_theme.clicked.connect(self._toggle_theme)
         tb.addWidget(self.btn_theme)
 
@@ -164,17 +179,21 @@ class MainWindow(QMainWindow):
         # Non-blocking external tool notice banner
         self.notice_banner = QFrame()
         self.notice_banner.setObjectName("NoticeBanner")
+        set_tooltip(self.notice_banner, MAIN_TOOLTIPS["notice_banner"])
         nb_lay = QHBoxLayout(self.notice_banner)
         nb_lay.setContentsMargins(10, 4, 10, 4)
         self.lbl_notice = QLabel("")
         self.lbl_notice.setWordWrap(True)
+        set_tooltip(self.lbl_notice, MAIN_TOOLTIPS["notice_banner"])
         btn_cfg_tools = QPushButton("Configure Tools")
         btn_cfg_tools.setObjectName("ActionBtn")
         btn_cfg_tools.setFixedHeight(26)
+        set_tooltip(btn_cfg_tools, MAIN_TOOLTIPS["configure_tools"])
         btn_cfg_tools.clicked.connect(lambda: self.settings_panel.show_tools_tab())
         btn_dismiss = QPushButton("×")
         btn_dismiss.setObjectName("IconBtn")
         btn_dismiss.setFixedSize(26, 26)
+        set_tooltip(btn_dismiss, MAIN_TOOLTIPS["dismiss_notice"])
         btn_dismiss.clicked.connect(lambda: self.notice_banner.setVisible(False))
         nb_lay.addWidget(self.lbl_notice, stretch=1)
         nb_lay.addWidget(btn_cfg_tools)
@@ -206,9 +225,11 @@ class MainWindow(QMainWindow):
         prog_row = QHBoxLayout()
         self.lbl_overall = QLabel("Ready")
         self.lbl_overall.setObjectName("MutedLabel")
+        set_tooltip(self.lbl_overall, MAIN_TOOLTIPS["overall_progress"])
         self.overall_progress = QProgressBar()
         self.overall_progress.setRange(0, 100)
         self.overall_progress.setValue(0)
+        set_tooltip(self.overall_progress, MAIN_TOOLTIPS["overall_progress"])
         prog_row.addWidget(self.lbl_overall)
         prog_row.addWidget(self.overall_progress, stretch=1)
         left_lay.addLayout(prog_row)
@@ -218,6 +239,7 @@ class MainWindow(QMainWindow):
         self.log_box.setReadOnly(True)
         self.log_box.setMaximumHeight(115)
         self.log_box.setPlaceholderText("Live compression telemetry and warnings will appear here...")
+        set_tooltip(self.log_box, MAIN_TOOLTIPS["log_box"])
         left_lay.addWidget(self.log_box)
 
         self.settings_panel = SettingsPanel(self.preset_store)
@@ -355,11 +377,13 @@ class MainWindow(QMainWindow):
         if self.runner.is_paused:
             self.runner.resume()
             self.btn_pause.setText("Pause")
+            set_tooltip(self.btn_pause, MAIN_TOOLTIPS["pause_batch"])
             self.lbl_overall.setText("Resumed batch...")
             self._append_log("Batch resumed.")
         else:
             self.runner.pause()
             self.btn_pause.setText("Resume")
+            set_tooltip(self.btn_pause, MAIN_TOOLTIPS["resume_batch"])
             self.lbl_overall.setText("Paused (active files will finish, queued files paused)")
             self._append_log("Batch paused.")
 
@@ -374,6 +398,7 @@ class MainWindow(QMainWindow):
         self.btn_start.setEnabled(not running)
         self.btn_pause.setEnabled(running)
         self.btn_pause.setText("Pause")
+        set_tooltip(self.btn_pause, MAIN_TOOLTIPS["pause_batch"])
         self.btn_cancel.setEnabled(running)
         self.spin_workers.setEnabled(not running)
 
@@ -478,6 +503,7 @@ class MainWindow(QMainWindow):
         job = self.queue_widget.get_job(job_id)
         if job:
             job.page_overrides = dict(overrides)
+            self.queue_widget.update_job(job)
             self._append_log(
                 f"Updated per-page overrides for {Path(job.input_path).name}: {len(overrides)} override(s)."
             )
@@ -527,6 +553,10 @@ class MainWindow(QMainWindow):
         if isinstance(app, QApplication):
             apply_theme(app, dark=self._dark_theme)
         self.btn_theme.setText("Light Theme" if self._dark_theme else "Dark Theme")
+        set_tooltip(
+            self.btn_theme,
+            MAIN_TOOLTIPS["theme_to_light"] if self._dark_theme else MAIN_TOOLTIPS["theme_to_dark"],
+        )
         self._save_preferences()
 
     def _refresh_tool_banner(self) -> None:

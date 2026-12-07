@@ -6,10 +6,11 @@ import time
 from pathlib import Path
 
 import fitz
-from PySide6.QtCore import QPointF, QRectF, Qt, QThread, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QThread, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QHelpEvent,
     QImage,
     QMouseEvent,
     QPainter,
@@ -29,6 +30,7 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -49,6 +51,18 @@ from pdf_compressor.core.models import (
 )
 from pdf_compressor.core.tools import CancellationToken, CancelledError
 from pdf_compressor.ui.theme import CATEGORY_COLORS
+from pdf_compressor.ui.tooltips import (
+    BREAKDOWN_HEADER_TOOLTIPS,
+    INSPECTOR_TAB_TOOLTIPS,
+    INSPECTOR_TOOLTIPS,
+    OVERRIDE_ITEM_TOOLTIPS,
+    build_breakdown_category_tooltip,
+    build_breakdown_total_tooltip,
+    build_page_classification_tooltip,
+    format_tooltip,
+    set_combo_item_tooltips,
+    set_tooltip,
+)
 
 
 class _AnalyzeWorker(QThread):
@@ -162,9 +176,13 @@ class StackedBarChartWidget(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setMinimumHeight(145)
+        self.setMouseTracking(True)
         self._before: SizeBreakdown | None = None
         self._after: SizeBreakdown | None = None
         self._after_label: str = "After"
+        self._is_estimated: bool = False
+        self._is_exact_estimate: bool = False
+        self._hit_regions: list[tuple[QRectF, str]] = []
 
     def set_breakdowns(
         self,
@@ -172,17 +190,46 @@ class StackedBarChartWidget(QWidget):
         after: SizeBreakdown | None,
         *,
         after_label: str = "After",
+        is_estimated: bool = False,
+        is_exact_estimate: bool = False,
     ) -> None:
         self._before = before
         self._after = after
         self._after_label = after_label
+        self._is_estimated = is_estimated
+        self._is_exact_estimate = is_exact_estimate
+        self._hit_regions.clear()
         self.update()
+
+    def tooltip_at(self, pos: QPointF) -> str:
+        """Return the rich hover tooltip for the bar segment or legend entry at `pos`."""
+        for rect, tip in self._hit_regions:
+            if rect.contains(pos):
+                return tip
+        if self._before:
+            return format_tooltip(
+                "PDF Size Breakdown Chart",
+                "Hover over any colored bar segment or legend item below to inspect exact bytes, share percentage, Before/After change, and tips for reducing that category.",
+            )
+        return ""
+
+    def event(self, ev: QEvent) -> bool:
+        if ev.type() == QEvent.Type.ToolTip and isinstance(ev, QHelpEvent):
+            tip = self.tooltip_at(QPointF(ev.pos()))
+            if tip:
+                QToolTip.showText(ev.globalPos(), tip, self)
+            else:
+                QToolTip.hideText()
+                ev.ignore()
+            return True
+        return super().event(ev)
 
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         w = self.width()
         h = self.height()
+        self._hit_regions.clear()
         if not self._before:
             painter.setPen(QColor("#94A3B8"))
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Analyzing PDF structure...")
@@ -215,8 +262,22 @@ class StackedBarChartWidget(QWidget):
                 seg_w = total_w * (val / cat_sum)
                 if seg_w < 0.8:
                     continue
+                seg_rect = QRectF(x, y, seg_w, bar_h)
                 color = QColor(CATEGORY_COLORS.get(cat, "#64748B"))
-                painter.fillRect(QRectF(x, y, seg_w, bar_h), color)
+                painter.fillRect(seg_rect, color)
+                assert self._before is not None
+                tip = build_breakdown_category_tooltip(
+                    cat,
+                    self._before.categories.get(cat, 0),
+                    self._before.file_size,
+                    after_bytes=self._after.categories.get(cat, 0) if self._after else None,
+                    total_after=self._after.file_size if self._after else None,
+                    is_estimated=self._is_estimated,
+                    is_exact_estimate=self._is_exact_estimate,
+                    struct_tree_bytes=self._before.struct_tree_bytes,
+                    bar_label=label,
+                )
+                self._hit_regions.append((seg_rect, tip))
                 x += seg_w
 
             painter.setPen(QColor("#475569"))
@@ -254,6 +315,17 @@ class StackedBarChartWidget(QWidget):
             painter.fillRect(QRectF(lx, ly + 3, 11, 11), QColor(CATEGORY_COLORS.get(cat, "#64748B")))
             painter.setPen(self.palette().text().color())
             painter.drawText(QRectF(lx + 15, ly, tw - 15, 18), Qt.AlignmentFlag.AlignVCenter, short)
+            leg_tip = build_breakdown_category_tooltip(
+                cat,
+                self._before.categories.get(cat, 0),
+                self._before.file_size,
+                after_bytes=self._after.categories.get(cat, 0) if self._after else None,
+                total_after=self._after.file_size if self._after else None,
+                is_estimated=self._is_estimated,
+                is_exact_estimate=self._is_exact_estimate,
+                struct_tree_bytes=self._before.struct_tree_bytes,
+            )
+            self._hit_regions.append((QRectF(lx, ly, tw, 18), leg_tip))
             lx += tw
 
 
@@ -511,12 +583,15 @@ class InspectorDialog(QDialog):
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_visual_tab(), "Visual Compare && Per-Page Overrides")
         self.tabs.addTab(self._build_breakdown_tab(), "Size Breakdown")
+        for idx, tip in INSPECTOR_TAB_TOOLTIPS.items():
+            self.tabs.setTabToolTip(idx, tip)
         root.addWidget(self.tabs, stretch=1)
 
         footer = QHBoxLayout()
         self.lbl_footer_status = QLabel("")
         self.lbl_footer_status.setObjectName("MutedLabel")
         btn_close = QPushButton("Close")
+        set_tooltip(btn_close, INSPECTOR_TOOLTIPS["btn_close"])
         btn_close.clicked.connect(self.accept)
         footer.addWidget(self.lbl_footer_status, stretch=1)
         footer.addWidget(btn_close)
@@ -545,22 +620,21 @@ class InspectorDialog(QDialog):
             "Output Size Estimate: Click 'Estimate Output Size' to project compressed size using sampled pages."
         )
         self.lbl_estimate_summary.setWordWrap(True)
+        set_tooltip(self.lbl_estimate_summary, INSPECTOR_TOOLTIPS["estimate_summary"])
         text_col.addWidget(self.lbl_estimate_summary)
 
         self.lbl_estimate_detail = QLabel("")
         self.lbl_estimate_detail.setObjectName("MutedLabel")
         self.lbl_estimate_detail.setWordWrap(True)
         self.lbl_estimate_detail.setVisible(False)
+        set_tooltip(self.lbl_estimate_detail, INSPECTOR_TOOLTIPS["estimate_summary"])
         text_col.addWidget(self.lbl_estimate_detail)
 
         hl.addLayout(text_col, stretch=1)
 
         self.btn_estimate = QPushButton("Estimate Output Size")
         self.btn_estimate.setObjectName("PrimaryButton")
-        self.btn_estimate.setToolTip(
-            "Compress a small representative sample of pages with your current settings & overrides "
-            "to project the full compressed output size."
-        )
+        set_tooltip(self.btn_estimate, INSPECTOR_TOOLTIPS["btn_estimate"])
         self.btn_estimate.clicked.connect(self._on_estimate_clicked)
         hl.addWidget(self.btn_estimate)
         return bar
@@ -573,11 +647,15 @@ class InspectorDialog(QDialog):
         # Navigation & Zoom toolbar
         bar1 = QHBoxLayout()
         self.btn_prev = QPushButton("◀ Prev")
+        set_tooltip(self.btn_prev, INSPECTOR_TOOLTIPS["btn_prev"])
         self.spin_page = QSpinBox()
         self.spin_page.setMinimum(1)
         self.spin_page.setPrefix("Page ")
+        set_tooltip(self.spin_page, INSPECTOR_TOOLTIPS["spin_page"])
         self.lbl_total_pages = QLabel("/ 1")
+        set_tooltip(self.lbl_total_pages, INSPECTOR_TOOLTIPS["spin_page"])
         self.btn_next = QPushButton("Next ▶")
+        set_tooltip(self.btn_next, INSPECTOR_TOOLTIPS["btn_next"])
 
         self.btn_prev.clicked.connect(lambda: self.spin_page.setValue(max(1, self.spin_page.value() - 1)))
         self.btn_next.clicked.connect(lambda: self.spin_page.setValue(min(self.spin_page.maximum(), self.spin_page.value() + 1)))
@@ -589,9 +667,16 @@ class InspectorDialog(QDialog):
         bar1.addWidget(self.btn_next)
         bar1.addSpacing(12)
 
-        for label, z in (("Fit", None), ("100%", 1.0), ("200%", 2.0), ("400%", 4.0)):
+        zoom_specs = (
+            ("Fit", None, "zoom_fit"),
+            ("100%", 1.0, "zoom_100"),
+            ("200%", 2.0, "zoom_200"),
+            ("400%", 4.0, "zoom_400"),
+        )
+        for label, z, tip_key in zoom_specs:
             b = QPushButton(label)
             b.setFixedHeight(26)
+            set_tooltip(b, INSPECTOR_TOOLTIPS[tip_key])
             if z is None:
                 b.clicked.connect(lambda _=False: self.canvas.set_zoom_fit())
             else:
@@ -602,6 +687,7 @@ class InspectorDialog(QDialog):
         self.btn_view_mode = QPushButton("View: Split Curtain")
         self.btn_view_mode.setCheckable(True)
         self.btn_view_mode.setChecked(True)
+        set_tooltip(self.btn_view_mode, INSPECTOR_TOOLTIPS["view_split"])
         self.btn_view_mode.toggled.connect(self._on_view_mode_toggled)
         bar1.addWidget(self.btn_view_mode)
         bar1.addStretch()
@@ -613,11 +699,14 @@ class InspectorDialog(QDialog):
         self.lbl_page_badge = QLabel("Classifying...")
         self.lbl_page_badge.setObjectName("BadgeLabel")
 
-        bar2.addWidget(QLabel("Classification:"))
+        self.lbl_cls_caption = QLabel("Classification:")
+        bar2.addWidget(self.lbl_cls_caption)
         bar2.addWidget(self.lbl_page_badge)
         bar2.addSpacing(10)
 
-        bar2.addWidget(QLabel("Per-Page Override:"))
+        lbl_ov = QLabel("Per-Page Override:")
+        set_tooltip(lbl_ov, INSPECTOR_TOOLTIPS["combo_override"])
+        bar2.addWidget(lbl_ov)
         self.combo_override = QComboBox()
         self.combo_override.addItem("Auto", PageOverride.AUTO)
         self.combo_override.addItem("Force 1-Bit JBIG2", PageOverride.FORCE_1BIT)
@@ -625,15 +714,15 @@ class InspectorDialog(QDialog):
         self.combo_override.addItem("Force Hybrid MRC", PageOverride.FORCE_MRC)
         self.combo_override.addItem("Force Grayscale", PageOverride.FORCE_GRAYSCALE)
         self.combo_override.addItem("Force Color", PageOverride.FORCE_COLOR)
+        set_tooltip(self.combo_override, INSPECTOR_TOOLTIPS["combo_override"])
+        set_combo_item_tooltips(self.combo_override, OVERRIDE_ITEM_TOOLTIPS)
         self.combo_override.currentIndexChanged.connect(self._on_override_changed)
         bar2.addWidget(self.combo_override)
         bar2.addStretch()
 
         self.btn_quick_preview = QPushButton("Quick Single-Page Preview")
         self.btn_quick_preview.setObjectName("PrimaryButton")
-        self.btn_quick_preview.setToolTip(
-            "Compress only the currently viewed page (<1-2s) with your current settings & override."
-        )
+        set_tooltip(self.btn_quick_preview, INSPECTOR_TOOLTIPS["btn_quick_preview"])
         self.btn_quick_preview.clicked.connect(self._run_quick_preview)
         bar2.addWidget(self.btn_quick_preview)
 
@@ -655,9 +744,11 @@ class InspectorDialog(QDialog):
         # Hint banner
         self.hint_frame = QFrame()
         self.hint_frame.setObjectName("NoticeBanner")
+        set_tooltip(self.hint_frame, INSPECTOR_TOOLTIPS["hint_banner"])
         hl = QHBoxLayout(self.hint_frame)
         self.lbl_hint = QLabel("Analyzing PDF object graph...")
         self.lbl_hint.setWordWrap(True)
+        set_tooltip(self.lbl_hint, INSPECTOR_TOOLTIPS["hint_banner"])
         hl.addWidget(self.lbl_hint)
         lay.addWidget(self.hint_frame)
 
@@ -668,6 +759,10 @@ class InspectorDialog(QDialog):
         # Breakdown Table
         self.bd_table = QTableWidget(len(BREAKDOWN_CATEGORIES) + 1, 5)
         self.bd_table.setHorizontalHeaderLabels(["Category", "Before", "Before %", "After", "Delta"])
+        for col, tip in BREAKDOWN_HEADER_TOOLTIPS.items():
+            hdr_item = self.bd_table.horizontalHeaderItem(col)
+            if hdr_item is not None:
+                hdr_item.setToolTip(tip)
         self.bd_table.verticalHeader().setVisible(False)
         self.bd_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         hdr = self.bd_table.horizontalHeader()
@@ -739,6 +834,7 @@ class InspectorDialog(QDialog):
             is_estimated_view = True
 
         after_label = "After"
+        is_exact_est = bool(is_estimated_view and est is not None and est.exact)
         if is_estimated_view and est is not None:
             after_label = "Est. (Exact)" if est.exact else "Est. After"
             self.bd_table.setHorizontalHeaderLabels(
@@ -748,34 +844,57 @@ class InspectorDialog(QDialog):
             self.bd_table.setHorizontalHeaderLabels(
                 ["Category", "Before", "Before %", "After", "Delta"]
             )
+        for col, tip in BREAKDOWN_HEADER_TOOLTIPS.items():
+            hdr_item = self.bd_table.horizontalHeaderItem(col)
+            if hdr_item is not None:
+                hdr_item.setToolTip(tip)
 
-        self.chart.set_breakdowns(before, after, after_label=after_label)
+        self.chart.set_breakdowns(
+            before,
+            after,
+            after_label=after_label,
+            is_estimated=is_estimated_view,
+            is_exact_estimate=is_exact_est,
+        )
 
         b_total = max(1, before.file_size)
         for row, cat in enumerate(BREAKDOWN_CATEGORIES):
             bv = before.categories.get(cat, 0)
             av = after.categories.get(cat, 0) if after else None
-            self.bd_table.setItem(row, 0, QTableWidgetItem(cat))
-            self.bd_table.setItem(row, 1, QTableWidgetItem(format_bytes(bv)))
-            self.bd_table.setItem(row, 2, QTableWidgetItem(f"{(bv / b_total) * 100.0:.1f}%"))
+            row_tip = build_breakdown_category_tooltip(
+                cat,
+                bv,
+                before.file_size,
+                after_bytes=av,
+                total_after=after.file_size if after else None,
+                is_estimated=is_estimated_view,
+                is_exact_estimate=is_exact_est,
+                struct_tree_bytes=before.struct_tree_bytes,
+            )
+            c0 = QTableWidgetItem(cat)
+            c1 = QTableWidgetItem(format_bytes(bv))
+            c2 = QTableWidgetItem(f"{(bv / b_total) * 100.0:.1f}%")
             if av is not None:
                 prefix = "~" if (is_estimated_view and est is not None and not est.exact) else ""
-                self.bd_table.setItem(row, 3, QTableWidgetItem(f"{prefix}{format_bytes(av)}"))
+                c3 = QTableWidgetItem(f"{prefix}{format_bytes(av)}")
                 diff = av - bv
                 sign = "+" if diff > 0 else ""
-                item = QTableWidgetItem(f"{prefix}{sign}{format_bytes(diff)}")
+                c4 = QTableWidgetItem(f"{prefix}{sign}{format_bytes(diff)}")
                 if diff < 0:
-                    item.setForeground(QColor("#22C55E"))
-                self.bd_table.setItem(row, 4, item)
+                    c4.setForeground(QColor("#22C55E"))
             else:
-                self.bd_table.setItem(row, 3, QTableWidgetItem("—"))
-                self.bd_table.setItem(row, 4, QTableWidgetItem("—"))
+                c3 = QTableWidgetItem("—")
+                c4 = QTableWidgetItem("—")
+            for col_idx, cell in enumerate((c0, c1, c2, c3, c4)):
+                cell.setToolTip(row_tip)
+                self.bd_table.setItem(row, col_idx, cell)
 
         # Total row
         r_tot = len(BREAKDOWN_CATEGORIES)
-        self.bd_table.setItem(r_tot, 0, QTableWidgetItem("Total File Size"))
-        self.bd_table.setItem(r_tot, 1, QTableWidgetItem(format_bytes(before.file_size)))
-        self.bd_table.setItem(r_tot, 2, QTableWidgetItem("100.0%"))
+        tot_tip = build_breakdown_total_tooltip(before, after, est if is_estimated_view else None)
+        t0 = QTableWidgetItem("Total File Size")
+        t1 = QTableWidgetItem(format_bytes(before.file_size))
+        t2 = QTableWidgetItem("100.0%")
         if after:
             diff = after.file_size - before.file_size
             pct = (diff / max(1, before.file_size)) * 100.0
@@ -785,14 +904,16 @@ class InspectorDialog(QDialog):
             else:
                 tot_after_txt = format_bytes(after.file_size)
                 tot_delta_txt = f"{format_bytes(diff)} ({pct:+.1f}%)"
-            self.bd_table.setItem(r_tot, 3, QTableWidgetItem(tot_after_txt))
-            tot_item = QTableWidgetItem(tot_delta_txt)
+            t3 = QTableWidgetItem(tot_after_txt)
+            t4 = QTableWidgetItem(tot_delta_txt)
             if diff < 0:
-                tot_item.setForeground(QColor("#22C55E"))
-            self.bd_table.setItem(r_tot, 4, tot_item)
+                t4.setForeground(QColor("#22C55E"))
         else:
-            self.bd_table.setItem(r_tot, 3, QTableWidgetItem("—"))
-            self.bd_table.setItem(r_tot, 4, QTableWidgetItem("—"))
+            t3 = QTableWidgetItem("—")
+            t4 = QTableWidgetItem("—")
+        for col_idx, cell in enumerate((t0, t1, t2, t3, t4)):
+            cell.setToolTip(tot_tip)
+            self.bd_table.setItem(r_tot, col_idx, cell)
 
     def _load_current_page(self, reset_view: bool = False) -> None:
         if not self._before_doc:
@@ -842,9 +963,17 @@ class InspectorDialog(QDialog):
                 self.settings.mono.mixed_mode,
             )
             self.lbl_page_badge.setText(badge)
-            self.lbl_page_badge.setToolTip(cls.reason)
+            cls_tip = build_page_classification_tooltip(cls)
+            set_tooltip(self.lbl_page_badge, cls_tip)
+            set_tooltip(self.lbl_cls_caption, cls_tip)
         else:
             self.lbl_page_badge.setText("Unknown")
+            unknown_tip = format_tooltip(
+                "Page Classification Unavailable",
+                "Could not classify this page (the PDF may be encrypted or unreadable).",
+            )
+            set_tooltip(self.lbl_page_badge, unknown_tip)
+            set_tooltip(self.lbl_cls_caption, unknown_tip)
 
     def _on_override_changed(self) -> None:
         idx = self.spin_page.value() - 1
@@ -873,6 +1002,7 @@ class InspectorDialog(QDialog):
     def _run_size_estimate(self) -> None:
         self.btn_estimate.setText("Cancel Estimate")
         self.btn_estimate.setObjectName("DangerButton")
+        set_tooltip(self.btn_estimate, INSPECTOR_TOOLTIPS["btn_estimate_cancel"])
         self.btn_estimate.style().unpolish(self.btn_estimate)
         self.btn_estimate.style().polish(self.btn_estimate)
         self.lbl_estimate_summary.setText("Estimating output size — scanning PDF structure...")
@@ -901,6 +1031,7 @@ class InspectorDialog(QDialog):
         self.btn_estimate.setEnabled(True)
         self.btn_estimate.setText("Estimate Output Size")
         self.btn_estimate.setObjectName("PrimaryButton")
+        set_tooltip(self.btn_estimate, INSPECTOR_TOOLTIPS["btn_estimate"])
         self.btn_estimate.style().unpolish(self.btn_estimate)
         self.btn_estimate.style().polish(self.btn_estimate)
 
@@ -964,6 +1095,10 @@ class InspectorDialog(QDialog):
     def _on_view_mode_toggled(self, checked: bool) -> None:
         self.canvas.set_split_mode(checked)
         self.btn_view_mode.setText("View: Split Curtain" if checked else "View: Side-by-Side")
+        set_tooltip(
+            self.btn_view_mode,
+            INSPECTOR_TOOLTIPS["view_split"] if checked else INSPECTOR_TOOLTIPS["view_side_by_side"],
+        )
 
     def _run_quick_preview(self) -> None:
         if self._preview_worker and self._preview_worker.isRunning():

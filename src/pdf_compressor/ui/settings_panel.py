@@ -49,6 +49,29 @@ from pdf_compressor.core.models import (
     ToolPaths,
 )
 from pdf_compressor.core.tools import detect_all_tools
+from pdf_compressor.ui.tooltips import (
+    BINARIZE_METHOD_ITEM_TOOLTIPS,
+    COLLISION_ITEM_TOOLTIPS,
+    COLOR_CONV_ITEM_TOOLTIPS,
+    DOWNSAMPLE_FILTER_ITEM_TOOLTIPS,
+    ENGINE_ITEM_TOOLTIPS,
+    FORM_HANDLING_ITEM_TOOLTIPS,
+    IMAGE_CODEC_ITEM_TOOLTIPS,
+    JBIG2_MODE_ITEM_TOOLTIPS,
+    MIXED_MODE_ITEM_TOOLTIPS,
+    MONO_CODEC_ITEM_TOOLTIPS,
+    MONO_MODE_ITEM_TOOLTIPS,
+    OUTPUT_MODE_ITEM_TOOLTIPS,
+    PDF_VERSION_ITEM_TOOLTIPS,
+    PHOTO_CODEC_ITEM_TOOLTIPS,
+    SETTINGS_TAB_TOOLTIPS,
+    SETTINGS_TOOLTIPS,
+    build_preset_tooltip,
+    format_tooltip,
+    set_combo_item_tooltips,
+    set_row_tooltip,
+    set_tooltip,
+)
 
 
 def _wrap_scroll(inner: QWidget) -> QScrollArea:
@@ -83,6 +106,7 @@ class SettingsPanel(QWidget):
         row_preset = QHBoxLayout()
         self.combo_preset = QComboBox()
         self.combo_preset.currentIndexChanged.connect(self._on_preset_selected)
+        set_tooltip(self.combo_preset, SETTINGS_TOOLTIPS["combo_preset"])
         row_preset.addWidget(self.combo_preset, stretch=1)
         p_lay.addLayout(row_preset)
 
@@ -97,6 +121,11 @@ class SettingsPanel(QWidget):
         self.btn_del_preset = QPushButton("Delete")
         self.btn_imp_preset = QPushButton("Import")
         self.btn_exp_preset = QPushButton("Export")
+        set_tooltip(self.btn_save_preset, SETTINGS_TOOLTIPS["btn_save_preset"])
+        set_tooltip(self.btn_dup_preset, SETTINGS_TOOLTIPS["btn_dup_preset"])
+        set_tooltip(self.btn_del_preset, SETTINGS_TOOLTIPS["btn_del_preset"])
+        set_tooltip(self.btn_imp_preset, SETTINGS_TOOLTIPS["btn_imp_preset"])
+        set_tooltip(self.btn_exp_preset, SETTINGS_TOOLTIPS["btn_exp_preset"])
         for b in (
             self.btn_save_preset,
             self.btn_dup_preset,
@@ -119,6 +148,8 @@ class SettingsPanel(QWidget):
         mode_row = QHBoxLayout()
         self.rb_preset_mode = QRadioButton("Preset / Custom Settings")
         self.rb_target_mode = QRadioButton("Target File Size")
+        set_tooltip(self.rb_preset_mode, SETTINGS_TOOLTIPS["rb_preset_mode"])
+        set_tooltip(self.rb_target_mode, SETTINGS_TOOLTIPS["rb_target_mode"])
         self.rb_preset_mode.setChecked(True)
         self.rb_preset_mode.toggled.connect(self._on_mode_toggled)
         mode_row.addWidget(self.rb_preset_mode)
@@ -153,6 +184,10 @@ class SettingsPanel(QWidget):
         tf.addRow("Min Quality Floor (DPI):", self.spin_min_dpi)
         tf.addRow("Min JPEG/JP2 Quality:", self.spin_min_quality)
         tf.addRow("Max Search Passes:", self.spin_max_passes)
+        set_row_tooltip(tf, self.spin_target_mb, SETTINGS_TOOLTIPS["target_mb"])
+        set_row_tooltip(tf, self.spin_min_dpi, SETTINGS_TOOLTIPS["min_dpi"])
+        set_row_tooltip(tf, self.spin_min_quality, SETTINGS_TOOLTIPS["min_quality"])
+        set_row_tooltip(tf, self.spin_max_passes, SETTINGS_TOOLTIPS["max_passes"])
         self.target_box.setVisible(False)
         p_lay.addWidget(self.target_box)
 
@@ -165,6 +200,8 @@ class SettingsPanel(QWidget):
         self.tabs.addTab(_wrap_scroll(self._build_structure_tab()), "Structure")
         self.tabs.addTab(_wrap_scroll(self._build_cleanup_tab()), "Cleanup")
         self.tabs.addTab(_wrap_scroll(self._build_output_tools_tab()), "Output && Tools")
+        for idx, tip in SETTINGS_TAB_TOOLTIPS.items():
+            self.tabs.setTabToolTip(idx, tip)
         root.addWidget(self.tabs, stretch=1)
 
         self._reload_presets(select_id="acrobat-max")
@@ -181,6 +218,7 @@ class SettingsPanel(QWidget):
 
         self.chk_downsample = QCheckBox("Enable Image Downsampling")
         self.chk_downsample.setChecked(True)
+        set_tooltip(self.chk_downsample, SETTINGS_TOOLTIPS["chk_downsample"])
         lay.addWidget(self.chk_downsample)
 
         form = QFormLayout()
@@ -195,6 +233,7 @@ class SettingsPanel(QWidget):
         self.combo_filter.addItem("Bicubic", DownsampleFilter.BICUBIC)
         self.combo_filter.addItem("Average", DownsampleFilter.AVERAGE)
         self.combo_filter.addItem("Subsample", DownsampleFilter.SUBSAMPLE)
+        set_combo_item_tooltips(self.combo_filter, DOWNSAMPLE_FILTER_ITEM_TOOLTIPS)
 
         self.combo_img_codec = QComboBox()
         self.combo_img_codec.addItem("Auto (Photo JPEG / UI Indexed Shootout)", ImageCodec.AUTO)
@@ -203,6 +242,7 @@ class SettingsPanel(QWidget):
         self.combo_img_codec.addItem("Indexed Flate (UI / Diagrams)", ImageCodec.INDEXED_FLATE)
         self.combo_img_codec.addItem("Flate / Lossless (PNG Predictor 15)", ImageCodec.FLATE)
         self.combo_img_codec.addItem("JBIG2", ImageCodec.JBIG2)
+        set_combo_item_tooltips(self.combo_img_codec, IMAGE_CODEC_ITEM_TOOLTIPS)
 
         q_row = QHBoxLayout()
         self.slider_quality = QSlider(Qt.Orientation.Horizontal)
@@ -219,6 +259,7 @@ class SettingsPanel(QWidget):
         self.combo_color_conv.addItem("Convert to sRGB", ColorConversion.SRGB)
         self.combo_color_conv.addItem("Convert to Grayscale", ColorConversion.GRAYSCALE)
         self.combo_color_conv.addItem("Convert to Monochrome B&W", ColorConversion.MONOCHROME)
+        set_combo_item_tooltips(self.combo_color_conv, COLOR_CONV_ITEM_TOOLTIPS)
 
         self.spin_ssim_floor = QDoubleSpinBox()
         self.spin_ssim_floor.setRange(0.0, 0.99)
@@ -226,18 +267,40 @@ class SettingsPanel(QWidget):
         self.spin_ssim_floor.setDecimals(2)
         self.spin_ssim_floor.setSpecialValueText("Off (Fixed Quality)")
         self.spin_ssim_floor.setValue(0.0)
-        self.spin_ssim_floor.setToolTip(
-            "0.00 = Off. Set e.g. 0.95-0.97 to automatically raise quality on detailed charts/text images if SSIM drops below floor."
-        )
 
-        form.addRow("Color Target / Threshold:", self._pair(self.spin_color_dpi, self.spin_color_thresh))
-        form.addRow("Gray Target / Threshold:", self._pair(self.spin_gray_dpi, self.spin_gray_thresh))
-        form.addRow("Mono Target / Threshold:", self._pair(self.spin_mono_dpi, self.spin_mono_thresh))
+        pair_color = self._pair(self.spin_color_dpi, self.spin_color_thresh)
+        pair_gray = self._pair(self.spin_gray_dpi, self.spin_gray_thresh)
+        pair_mono = self._pair(self.spin_mono_dpi, self.spin_mono_thresh)
+
+        form.addRow("Color Target / Threshold:", pair_color)
+        form.addRow("Gray Target / Threshold:", pair_gray)
+        form.addRow("Mono Target / Threshold:", pair_mono)
         form.addRow("Downsample Filter:", self.combo_filter)
         form.addRow("Image Codec:", self.combo_img_codec)
         form.addRow("JPEG / JP2 Quality:", q_row)
         form.addRow("Perceptual SSIM Floor:", self.spin_ssim_floor)
         form.addRow("Color Conversion:", self.combo_color_conv)
+
+        set_row_tooltip(form, pair_color, SETTINGS_TOOLTIPS["color_dpi_row"], apply_to_field=False)
+        set_tooltip(pair_color, SETTINGS_TOOLTIPS["color_dpi_row"])
+        set_tooltip(self.spin_color_dpi, SETTINGS_TOOLTIPS["color_dpi"])
+        set_tooltip(self.spin_color_thresh, SETTINGS_TOOLTIPS["color_thresh"])
+
+        set_row_tooltip(form, pair_gray, SETTINGS_TOOLTIPS["gray_dpi_row"], apply_to_field=False)
+        set_tooltip(pair_gray, SETTINGS_TOOLTIPS["gray_dpi_row"])
+        set_tooltip(self.spin_gray_dpi, SETTINGS_TOOLTIPS["gray_dpi"])
+        set_tooltip(self.spin_gray_thresh, SETTINGS_TOOLTIPS["gray_thresh"])
+
+        set_row_tooltip(form, pair_mono, SETTINGS_TOOLTIPS["mono_dpi_row"], apply_to_field=False)
+        set_tooltip(pair_mono, SETTINGS_TOOLTIPS["mono_dpi_row"])
+        set_tooltip(self.spin_mono_dpi, SETTINGS_TOOLTIPS["mono_dpi"])
+        set_tooltip(self.spin_mono_thresh, SETTINGS_TOOLTIPS["mono_thresh"])
+
+        set_row_tooltip(form, self.combo_filter, SETTINGS_TOOLTIPS["downsample_filter"])
+        set_row_tooltip(form, self.combo_img_codec, SETTINGS_TOOLTIPS["img_codec"])
+        set_row_tooltip(form, q_row, SETTINGS_TOOLTIPS["quality"])
+        set_row_tooltip(form, self.spin_ssim_floor, SETTINGS_TOOLTIPS["ssim_floor"])
+        set_row_tooltip(form, self.combo_color_conv, SETTINGS_TOOLTIPS["color_conv"])
 
         lay.addLayout(form)
 
@@ -245,6 +308,10 @@ class SettingsPanel(QWidget):
         self.chk_opt_smask = QCheckBox("Optimize /SMask alpha & drop all-opaque masks")
         self.chk_crop_clipped = QCheckBox("Trim hidden off-page pixels on unshared images")
         self.chk_lossless_jpeg = QCheckBox("Losslessly strip JPEG EXIF/APPn bloat in Lossless mode")
+        set_tooltip(self.chk_auto_gray, SETTINGS_TOOLTIPS["chk_auto_gray"])
+        set_tooltip(self.chk_opt_smask, SETTINGS_TOOLTIPS["chk_opt_smask"])
+        set_tooltip(self.chk_crop_clipped, SETTINGS_TOOLTIPS["chk_crop_clipped"])
+        set_tooltip(self.chk_lossless_jpeg, SETTINGS_TOOLTIPS["chk_lossless_jpeg"])
         for chk in (
             self.chk_auto_gray,
             self.chk_opt_smask,
@@ -266,22 +333,20 @@ class SettingsPanel(QWidget):
 
         # Binarization & 1-Bit group
         g_bin = QGroupBox("1-Bit Monochrome && Binarization")
+        set_tooltip(g_bin, SETTINGS_TOOLTIPS["g_bin"])
         fb = QFormLayout(g_bin)
 
         self.combo_mono_mode = QComboBox()
         self.combo_mono_mode.addItem("Auto (Intelligent)", MonoConversionMode.AUTO)
         self.combo_mono_mode.addItem("Force All Scans", MonoConversionMode.FORCE_ALL_SCANS)
         self.combo_mono_mode.addItem("Off (Keep Color/Gray)", MonoConversionMode.OFF)
+        set_combo_item_tooltips(self.combo_mono_mode, MONO_MODE_ITEM_TOOLTIPS)
 
         self.combo_mono_codec = QComboBox()
         self.combo_mono_codec.addItem("Auto (Smart 1-Bit)", MonoCodec.AUTO)
         self.combo_mono_codec.addItem("JBIG2", MonoCodec.JBIG2)
         self.combo_mono_codec.addItem("CCITT Group 4 Only", MonoCodec.CCITT)
-        self.combo_mono_codec.setToolTip(
-            "Auto uses JBIG2 on multi-page text scans and CCITT Group 4 on sparse schematics, "
-            "single-page scans, PDF < 1.4, or when jbig2enc is absent.\n"
-            "CCITT Group 4 Only is 100% lossless with zero glyph-substitution risk and universal PDF 1.2+ support."
-        )
+        set_combo_item_tooltips(self.combo_mono_codec, MONO_CODEC_ITEM_TOOLTIPS)
 
         self.spin_text_dpi = QSpinBox()
         self.spin_text_dpi.setRange(150, 600)
@@ -294,6 +359,7 @@ class SettingsPanel(QWidget):
         self.combo_bin_method.addItem("Sauvola (Local Adaptive)", BinarizeMethod.SAUVOLA)
         self.combo_bin_method.addItem("Otsu (Global)", BinarizeMethod.OTSU)
         self.combo_bin_method.addItem("Fixed Threshold", BinarizeMethod.FIXED)
+        set_combo_item_tooltips(self.combo_bin_method, BINARIZE_METHOD_ITEM_TOOLTIPS)
 
         ft_row = QHBoxLayout()
         self.slider_fixed_thresh = QSlider(Qt.Orientation.Horizontal)
@@ -309,9 +375,6 @@ class SettingsPanel(QWidget):
         self.slider_darkness = QSlider(Qt.Orientation.Horizontal)
         self.slider_darkness.setRange(-100, 100)
         self.slider_darkness.setValue(0)
-        self.slider_darkness.setToolTip(
-            "Negative suppresses bleed-through from reverse page; Positive darkens faint ink/pencil."
-        )
         self.lbl_darkness = QLabel("0%")
         self.lbl_darkness.setFixedWidth(40)
         self.slider_darkness.valueChanged.connect(lambda v: self.lbl_darkness.setText(f"{v:+d}%"))
@@ -320,22 +383,24 @@ class SettingsPanel(QWidget):
 
         self.chk_bg_norm = QCheckBox("Background Normalization / De-yellowing")
         self.chk_bg_norm.setChecked(True)
+        set_tooltip(self.chk_bg_norm, SETTINGS_TOOLTIPS["chk_bg_norm"])
         self.chk_despeckle = QCheckBox("Auto-Despeckle (Remove 1-3 px scanner dust)")
         self.chk_despeckle.setChecked(True)
+        set_tooltip(self.chk_despeckle, SETTINGS_TOOLTIPS["chk_despeckle"])
         self.chk_clean_margins = QCheckBox("Clean scanner border bars && margin punch holes")
         self.chk_clean_margins.setChecked(True)
+        set_tooltip(self.chk_clean_margins, SETTINGS_TOOLTIPS["chk_clean_margins"])
         self.chk_stroke_smooth = QCheckBox("Smooth 1-px stroke notches (boosts JBIG2/CCITT)")
         self.chk_stroke_smooth.setChecked(True)
+        set_tooltip(self.chk_stroke_smooth, SETTINGS_TOOLTIPS["chk_stroke_smooth"])
         self.chk_auto_deskew = QCheckBox("Auto-deskew tilted scans (skips pages with OCR)")
         self.chk_auto_deskew.setChecked(False)
+        set_tooltip(self.chk_auto_deskew, SETTINGS_TOOLTIPS["chk_auto_deskew"])
 
         hp_row = QHBoxLayout()
         self.slider_halftone = QSlider(Qt.Orientation.Horizontal)
         self.slider_halftone.setRange(0, 100)
         self.slider_halftone.setValue(55)
-        self.slider_halftone.setToolTip(
-            "Higher values protect grayscale photos, engravings & shaded charts from 1-bit conversion."
-        )
         self.lbl_halftone = QLabel("55%")
         self.lbl_halftone.setFixedWidth(36)
         self.slider_halftone.valueChanged.connect(lambda v: self.lbl_halftone.setText(f"{v}%"))
@@ -354,20 +419,25 @@ class SettingsPanel(QWidget):
         fb.addRow("", self.chk_stroke_smooth)
         fb.addRow("", self.chk_auto_deskew)
         fb.addRow("Halftone/Photo Protect:", hp_row)
+
+        set_row_tooltip(fb, self.combo_mono_mode, SETTINGS_TOOLTIPS["mono_mode"])
+        set_row_tooltip(fb, self.combo_mono_codec, SETTINGS_TOOLTIPS["mono_codec"])
+        set_row_tooltip(fb, self.spin_text_dpi, SETTINGS_TOOLTIPS["text_dpi"])
+        set_row_tooltip(fb, self.combo_bin_method, SETTINGS_TOOLTIPS["bin_method"])
+        set_row_tooltip(fb, ft_row, SETTINGS_TOOLTIPS["fixed_thresh"])
+        set_row_tooltip(fb, bias_row, SETTINGS_TOOLTIPS["darkness_bias"])
+        set_row_tooltip(fb, hp_row, SETTINGS_TOOLTIPS["halftone_protect"])
         lay.addWidget(g_bin)
 
         # JBIG2 Sub-Mode Group (disabled only when CCITT Group 4 Only is selected)
         self.group_jbig2 = QGroupBox("JBIG2 Symbol Encoding Options")
+        set_tooltip(self.group_jbig2, SETTINGS_TOOLTIPS["group_jbig2"])
         fj = QFormLayout(self.group_jbig2)
         self.combo_jbig2_mode = QComboBox()
         self.combo_jbig2_mode.addItem("Lossless (Exact, No Substitution)", JBIG2Mode.LOSSLESS)
         self.combo_jbig2_mode.addItem("Safe High-Threshold Symbol", JBIG2Mode.SAFE_SYMBOL)
         self.combo_jbig2_mode.addItem("Lossy Symbol + Multi-Page JBIG2Globals", JBIG2Mode.LOSSY_GLOBALS)
-        self.combo_jbig2_mode.setToolTip(
-            "Lossless: bit-exact JBIG2 without symbol substitution.\n"
-            "Safe High-Threshold Symbol: high similarity threshold (0.90-0.98) guards against digit/character swaps.\n"
-            "Lossy Symbol + Multi-Page JBIG2Globals: smallest files by sharing one symbol dictionary across pages."
-        )
+        set_combo_item_tooltips(self.combo_jbig2_mode, JBIG2_MODE_ITEM_TOOLTIPS)
 
         self.spin_jbig2_thresh = QDoubleSpinBox()
         self.spin_jbig2_thresh.setRange(0.90, 0.98)
@@ -384,10 +454,14 @@ class SettingsPanel(QWidget):
         fj.addRow("JBIG2 Mode:", self.combo_jbig2_mode)
         fj.addRow("Safe Symbol Threshold:", self.spin_jbig2_thresh)
         fj.addRow("JBIG2Globals Chunk:", self.spin_jbig2_chunk)
+        set_row_tooltip(fj, self.combo_jbig2_mode, SETTINGS_TOOLTIPS["jbig2_mode"])
+        set_row_tooltip(fj, self.spin_jbig2_thresh, SETTINGS_TOOLTIPS["jbig2_thresh"])
+        set_row_tooltip(fj, self.spin_jbig2_chunk, SETTINGS_TOOLTIPS["jbig2_chunk"])
         lay.addWidget(self.group_jbig2)
 
         # Mixed MRC & Photo Page Routing Group (Acrobat-Max)
         g_photo = QGroupBox("Mixed MRC && Photo Pages (Acrobat-Max)")
+        set_tooltip(g_photo, SETTINGS_TOOLTIPS["g_photo"])
         fp = QFormLayout(g_photo)
 
         self.combo_mixed_mode = QComboBox()
@@ -395,10 +469,7 @@ class SettingsPanel(QWidget):
         self.combo_mixed_mode.addItem("Hybrid 2/3-Layer MRC", MixedPageMode.MRC)
         self.combo_mixed_mode.addItem("1-Bit Base + Photo ROI Cutouts", MixedPageMode.ROI_CUTOUT)
         self.combo_mixed_mode.addItem("Off (Whole-Page Photo)", MixedPageMode.OFF)
-        self.combo_mixed_mode.setToolTip(
-            "Decomposes mixed text + photo/color scan pages into razor-sharp 300 DPI 1-bit text "
-            "over an inpainted low-DPI photo background instead of blurring the whole page."
-        )
+        set_combo_item_tooltips(self.combo_mixed_mode, MIXED_MODE_ITEM_TOOLTIPS)
 
         self.spin_mrc_bg_dpi = QSpinBox()
         self.spin_mrc_bg_dpi.setRange(72, 250)
@@ -415,6 +486,7 @@ class SettingsPanel(QWidget):
         self.combo_photo_codec = QComboBox()
         self.combo_photo_codec.addItem("JPEG 2000 (/JPXDecode)", PhotoCodec.JPX)
         self.combo_photo_codec.addItem("JPEG (/DCTDecode)", PhotoCodec.JPEG)
+        set_combo_item_tooltips(self.combo_photo_codec, PHOTO_CODEC_ITEM_TOOLTIPS)
 
         pq_row = QHBoxLayout()
         self.slider_photo_quality = QSlider(Qt.Orientation.Horizontal)
@@ -431,6 +503,11 @@ class SettingsPanel(QWidget):
         fp.addRow("Photo Target DPI:", self.spin_photo_dpi)
         fp.addRow("Photo / MRC Codec:", self.combo_photo_codec)
         fp.addRow("Photo / MRC Quality:", pq_row)
+        set_row_tooltip(fp, self.combo_mixed_mode, SETTINGS_TOOLTIPS["mixed_mode"])
+        set_row_tooltip(fp, self.spin_mrc_bg_dpi, SETTINGS_TOOLTIPS["mrc_bg_dpi"])
+        set_row_tooltip(fp, self.spin_photo_dpi, SETTINGS_TOOLTIPS["photo_dpi"])
+        set_row_tooltip(fp, self.combo_photo_codec, SETTINGS_TOOLTIPS["photo_codec"])
+        set_row_tooltip(fp, pq_row, SETTINGS_TOOLTIPS["photo_quality"])
         lay.addWidget(g_photo)
         lay.addStretch()
 
@@ -451,13 +528,17 @@ class SettingsPanel(QWidget):
         self.combo_engine.addItem("Acrobat-Style Maximum Hybrid", EngineKind.ACROBAT_MAX)
         self.combo_engine.addItem("Ghostscript (pdfwrite)", EngineKind.GHOSTSCRIPT)
         self.combo_engine.addItem("Python (pikepdf + Pillow)", EngineKind.PYTHON)
+        set_combo_item_tooltips(self.combo_engine, ENGINE_ITEM_TOOLTIPS)
 
         self.combo_pdf_ver = QComboBox()
         for ver in ("1.5", "1.4", "1.3", "1.2", "1.7"):
             self.combo_pdf_ver.addItem(f"PDF {ver}", ver)
+        set_combo_item_tooltips(self.combo_pdf_ver, PDF_VERSION_ITEM_TOOLTIPS)
 
         form.addRow("Compression Engine:", self.combo_engine)
         form.addRow("Target PDF Version:", self.combo_pdf_ver)
+        set_row_tooltip(form, self.combo_engine, SETTINGS_TOOLTIPS["engine"])
+        set_row_tooltip(form, self.combo_pdf_ver, SETTINGS_TOOLTIPS["pdf_ver"])
         lay.addLayout(form)
 
         self.chk_subset_fonts = QCheckBox("Subset embedded fonts (PyMuPDF & Ghostscript)")
@@ -471,9 +552,18 @@ class SettingsPanel(QWidget):
         self.chk_remove_unused = QCheckBox("Remove unreferenced / orphaned objects")
         self.chk_linearize = QCheckBox("Linearize for Fast Web View")
         self.chk_force_raster = QCheckBox("Force rasterize born-digital vector pages (not recommended)")
-        self.chk_force_raster.setToolTip(
-            "Disabled by default to protect crisp vector text and selectable OCR layers."
-        )
+
+        set_tooltip(self.chk_subset_fonts, SETTINGS_TOOLTIPS["chk_subset_fonts"])
+        set_tooltip(self.chk_opt_ocr_fonts, SETTINGS_TOOLTIPS["chk_opt_ocr_fonts"])
+        set_tooltip(self.chk_compress_streams, SETTINGS_TOOLTIPS["chk_compress_streams"])
+        set_tooltip(self.chk_compact_vectors, SETTINGS_TOOLTIPS["chk_compact_vectors"])
+        set_tooltip(self.chk_prune_res, SETTINGS_TOOLTIPS["chk_prune_res"])
+        set_tooltip(self.chk_obj_streams, SETTINGS_TOOLTIPS["chk_obj_streams"])
+        set_tooltip(self.chk_dedup_xobj, SETTINGS_TOOLTIPS["chk_dedup_xobj"])
+        set_tooltip(self.chk_struct_piece, SETTINGS_TOOLTIPS["chk_struct_piece"])
+        set_tooltip(self.chk_remove_unused, SETTINGS_TOOLTIPS["chk_remove_unused"])
+        set_tooltip(self.chk_linearize, SETTINGS_TOOLTIPS["chk_linearize"])
+        set_tooltip(self.chk_force_raster, SETTINGS_TOOLTIPS["chk_force_raster"])
 
         for chk in (
             self.chk_subset_fonts,
@@ -509,12 +599,26 @@ class SettingsPanel(QWidget):
         self.chk_strip_hidden_layers = QCheckBox("Strip hidden Optional Content layers (OFF OCGs)")
         self.chk_strip_output_intents = QCheckBox("Strip /OutputIntents CMYK ICC profiles")
 
+        set_tooltip(self.chk_strip_meta, SETTINGS_TOOLTIPS["chk_strip_meta"])
+        set_tooltip(self.chk_strip_piece, SETTINGS_TOOLTIPS["chk_strip_piece"])
+        set_tooltip(self.chk_strip_thumbs, SETTINGS_TOOLTIPS["chk_strip_thumbs"])
+        set_tooltip(self.chk_strip_annots, SETTINGS_TOOLTIPS["chk_strip_annots"])
+        set_tooltip(self.chk_strip_bookmarks, SETTINGS_TOOLTIPS["chk_strip_bookmarks"])
+        set_tooltip(self.chk_strip_links, SETTINGS_TOOLTIPS["chk_strip_links"])
+        set_tooltip(self.chk_strip_js, SETTINGS_TOOLTIPS["chk_strip_js"])
+        set_tooltip(self.chk_strip_attach, SETTINGS_TOOLTIPS["chk_strip_attach"])
+        set_tooltip(self.chk_strip_struct_tree, SETTINGS_TOOLTIPS["chk_strip_struct_tree"])
+        set_tooltip(self.chk_strip_hidden_layers, SETTINGS_TOOLTIPS["chk_strip_hidden_layers"])
+        set_tooltip(self.chk_strip_output_intents, SETTINGS_TOOLTIPS["chk_strip_output_intents"])
+
         form = QFormLayout()
         self.combo_forms = QComboBox()
         self.combo_forms.addItem("Keep Form Fields", FormHandling.KEEP)
         self.combo_forms.addItem("Flatten Form Fields", FormHandling.FLATTEN)
         self.combo_forms.addItem("Remove Form Fields", FormHandling.REMOVE)
+        set_combo_item_tooltips(self.combo_forms, FORM_HANDLING_ITEM_TOOLTIPS)
         form.addRow("AcroForm Fields:", self.combo_forms)
+        set_row_tooltip(form, self.combo_forms, SETTINGS_TOOLTIPS["combo_forms"])
 
         for chk in (
             self.chk_strip_meta,
@@ -541,10 +645,12 @@ class SettingsPanel(QWidget):
 
         # Output rules
         g_out = QGroupBox("Output Rules && Safety")
+        set_tooltip(g_out, SETTINGS_TOOLTIPS["g_out"])
         fo = QFormLayout(g_out)
         self.combo_out_mode = QComboBox()
         self.combo_out_mode.addItem("Same folder as input", OutputMode.SAME_FOLDER)
         self.combo_out_mode.addItem("Custom output directory", OutputMode.CUSTOM_DIR)
+        set_combo_item_tooltips(self.combo_out_mode, OUTPUT_MODE_ITEM_TOOLTIPS)
 
         self.edit_suffix = QLineEdit("_compressed")
 
@@ -558,17 +664,21 @@ class SettingsPanel(QWidget):
 
         self.chk_mirror_dirs = QCheckBox("Mirror subfolder hierarchy in custom output dir")
         self.chk_mirror_dirs.setChecked(True)
+        set_tooltip(self.chk_mirror_dirs, SETTINGS_TOOLTIPS["chk_mirror_dirs"])
 
         self.combo_collision = QComboBox()
         self.combo_collision.addItem("Auto-rename (add numbering)", CollisionPolicy.AUTO_RENAME)
         self.combo_collision.addItem("Skip existing output", CollisionPolicy.SKIP)
         self.combo_collision.addItem("Overwrite existing file", CollisionPolicy.OVERWRITE)
+        set_combo_item_tooltips(self.combo_collision, COLLISION_ITEM_TOOLTIPS)
 
         self.chk_keep_orig = QCheckBox("Keep original if compressed file is larger")
         self.chk_keep_orig.setChecked(True)
+        set_tooltip(self.chk_keep_orig, SETTINGS_TOOLTIPS["chk_keep_orig"])
 
         self.chk_recursive = QCheckBox("Scan dropped/added folders recursively")
         self.chk_recursive.setChecked(True)
+        set_tooltip(self.chk_recursive, SETTINGS_TOOLTIPS["chk_recursive"])
 
         fo.addRow("Destination:", self.combo_out_mode)
         fo.addRow("Filename Suffix:", self.edit_suffix)
@@ -577,40 +687,56 @@ class SettingsPanel(QWidget):
         fo.addRow("If File Exists:", self.combo_collision)
         fo.addRow("", self.chk_keep_orig)
         fo.addRow("", self.chk_recursive)
+
+        set_row_tooltip(fo, self.combo_out_mode, SETTINGS_TOOLTIPS["out_mode"])
+        set_row_tooltip(fo, self.edit_suffix, SETTINGS_TOOLTIPS["suffix"])
+        set_row_tooltip(fo, dir_row, SETTINGS_TOOLTIPS["out_dir"], apply_to_field=False)
+        set_tooltip(self.edit_out_dir, SETTINGS_TOOLTIPS["out_dir"])
+        set_tooltip(self.btn_browse_out, SETTINGS_TOOLTIPS["btn_browse_out"])
+        set_row_tooltip(fo, self.combo_collision, SETTINGS_TOOLTIPS["collision"])
         lay.addWidget(g_out)
 
         # External CLI Tools
         g_tools = QGroupBox("External CLI Tools (Auto-Detected)")
+        set_tooltip(g_tools, SETTINGS_TOOLTIPS["g_tools"])
         ft = QFormLayout(g_tools)
 
         gs_row = QHBoxLayout()
         self.edit_gs_path = QLineEdit()
         self.edit_gs_path.setPlaceholderText("Auto-detect gswin64c.exe / gs")
-        btn_gs = QPushButton("Browse")
-        btn_gs.clicked.connect(lambda: self._browse_exe(self.edit_gs_path, "Select Ghostscript (gswin64c.exe)"))
+        self.btn_gs_browse = QPushButton("Browse")
+        self.btn_gs_browse.clicked.connect(lambda: self._browse_exe(self.edit_gs_path, "Select Ghostscript (gswin64c.exe)"))
         gs_row.addWidget(self.edit_gs_path)
-        gs_row.addWidget(btn_gs)
+        gs_row.addWidget(self.btn_gs_browse)
         self.lbl_gs_status = QLabel("Detecting...")
         self.lbl_gs_status.setObjectName("MutedLabel")
 
         jb_row = QHBoxLayout()
         self.edit_jbig2_path = QLineEdit()
         self.edit_jbig2_path.setPlaceholderText("Auto-detect jbig2.exe (optional)")
-        btn_jb = QPushButton("Browse")
-        btn_jb.clicked.connect(lambda: self._browse_exe(self.edit_jbig2_path, "Select jbig2enc (jbig2.exe)"))
+        self.btn_jbig2_browse = QPushButton("Browse")
+        self.btn_jbig2_browse.clicked.connect(lambda: self._browse_exe(self.edit_jbig2_path, "Select jbig2enc (jbig2.exe)"))
         jb_row.addWidget(self.edit_jbig2_path)
-        jb_row.addWidget(btn_jb)
+        jb_row.addWidget(self.btn_jbig2_browse)
         self.lbl_jbig2_status = QLabel("Detecting...")
         self.lbl_jbig2_status.setObjectName("MutedLabel")
 
-        btn_redetect = QPushButton("Re-Detect Tools")
-        btn_redetect.clicked.connect(self.refresh_tool_status)
+        self.btn_redetect = QPushButton("Re-Detect Tools")
+        set_tooltip(self.btn_redetect, SETTINGS_TOOLTIPS["btn_redetect"])
+        self.btn_redetect.clicked.connect(self.refresh_tool_status)
 
         ft.addRow("Ghostscript:", gs_row)
         ft.addRow("", self.lbl_gs_status)
         ft.addRow("jbig2enc:", jb_row)
         ft.addRow("", self.lbl_jbig2_status)
-        ft.addRow("", btn_redetect)
+        ft.addRow("", self.btn_redetect)
+
+        set_row_tooltip(ft, gs_row, SETTINGS_TOOLTIPS["gs_path"], apply_to_field=False)
+        set_tooltip(self.edit_gs_path, SETTINGS_TOOLTIPS["gs_path"])
+        set_tooltip(self.btn_gs_browse, SETTINGS_TOOLTIPS["btn_gs_browse"])
+        set_row_tooltip(ft, jb_row, SETTINGS_TOOLTIPS["jbig2_path"], apply_to_field=False)
+        set_tooltip(self.edit_jbig2_path, SETTINGS_TOOLTIPS["jbig2_path"])
+        set_tooltip(self.btn_jbig2_browse, SETTINGS_TOOLTIPS["btn_jbig2_browse"])
         lay.addWidget(g_tools)
         lay.addStretch()
 
@@ -885,6 +1011,7 @@ class SettingsPanel(QWidget):
         for idx, p in enumerate(self._presets):
             label = p.name if p.builtin else f"{p.name} (Custom)"
             self.combo_preset.addItem(label, p.id)
+            self.combo_preset.setItemData(idx, build_preset_tooltip(p), Qt.ItemDataRole.ToolTipRole)
             if select_id and p.id == select_id:
                 sel_idx = idx
         self.combo_preset.setCurrentIndex(sel_idx)
@@ -902,6 +1029,7 @@ class SettingsPanel(QWidget):
             return
         preset = self._presets[idx]
         self.lbl_preset_desc.setText(preset.description)
+        set_tooltip(self.lbl_preset_desc, build_preset_tooltip(preset))
         self.btn_del_preset.setEnabled(not preset.builtin)
         self.load_settings(preset.settings)
         self.settings_changed.emit()
@@ -1010,16 +1138,48 @@ class SettingsPanel(QWidget):
         if gs.available:
             self.lbl_gs_status.setText(f"Detected: {gs.version} ({gs.path})")
             self.lbl_gs_status.setStyleSheet("color: #22C55E;")
+            set_tooltip(
+                self.lbl_gs_status,
+                format_tooltip(
+                    "Ghostscript Detected",
+                    "Ghostscript is ready for pdfwrite compression and distiller font subsetting.",
+                    bullets=[("Version", gs.version), ("Executable", gs.path)],
+                ),
+            )
         else:
             self.lbl_gs_status.setText("Not found — using pure-Python pikepdf/Pillow fallback.")
             self.lbl_gs_status.setStyleSheet("color: #F59E0B;")
+            set_tooltip(
+                self.lbl_gs_status,
+                format_tooltip(
+                    "Ghostscript Not Found",
+                    "Ghostscript was not found on PATH or in standard Program Files folders. Standard presets automatically use the pure-Python pikepdf/Pillow engine.",
+                    tip="Install Ghostscript or click Browse above to select gswin64c.exe manually.",
+                ),
+            )
 
         if jb.available:
             self.lbl_jbig2_status.setText(f"Detected: {jb.version} ({jb.path})")
             self.lbl_jbig2_status.setStyleSheet("color: #22C55E;")
+            set_tooltip(
+                self.lbl_jbig2_status,
+                format_tooltip(
+                    "jbig2enc Detected",
+                    "jbig2enc is ready for JBIG2 symbol-dictionary compression and multi-page JBIG2Globals.",
+                    bullets=[("Version", jb.version), ("Executable", jb.path)],
+                ),
+            )
         else:
             self.lbl_jbig2_status.setText(
                 "Not found — 1-bit scans will use CCITT Group 4 (/CCITTFaxDecode)."
             )
             self.lbl_jbig2_status.setStyleSheet("color: #F59E0B;")
+            set_tooltip(
+                self.lbl_jbig2_status,
+                format_tooltip(
+                    "jbig2enc Not Found (Optional)",
+                    "jbig2enc was not detected. 1-bit monochrome scans and Hybrid MRC masks automatically use lossless CCITT Group 4 (/CCITTFaxDecode).",
+                    tip="Install jbig2enc or click Browse above to select jbig2.exe to enable JBIG2 symbol dictionaries.",
+                ),
+            )
         self.tools_changed.emit()

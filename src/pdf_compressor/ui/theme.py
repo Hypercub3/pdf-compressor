@@ -216,6 +216,14 @@ QScrollBar::handle:vertical {
     border-radius: 5px;
     min-height: 24px;
 }
+QToolTip {
+    background-color: #1F2532;
+    color: #F1F5F9;
+    border: 1px solid #3B475E;
+    padding: 7px 10px;
+    font-family: "Segoe UI", "Inter", sans-serif;
+    font-size: 9pt;
+}
 """
 
 LIGHT_QSS = """
@@ -398,6 +406,14 @@ QLabel#MutedLabel {
 QSplitter::handle {
     background-color: #DCE3EE;
 }
+QToolTip {
+    background-color: #FFFFFF;
+    color: #0F172A;
+    border: 1px solid #94A3B8;
+    padding: 7px 10px;
+    font-family: "Segoe UI", "Inter", sans-serif;
+    font-size: 9pt;
+}
 """
 
 
@@ -415,6 +431,8 @@ def apply_theme(app: QApplication, dark: bool = True) -> None:
         pal.setColor(QPalette.ColorRole.ButtonText, QColor("#F3F4F6"))
         pal.setColor(QPalette.ColorRole.Highlight, QColor("#2563EB"))
         pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#FFFFFF"))
+        pal.setColor(QPalette.ColorRole.ToolTipBase, QColor("#1F2532"))
+        pal.setColor(QPalette.ColorRole.ToolTipText, QColor("#F1F5F9"))
         app.setPalette(pal)
         app.setStyleSheet(DARK_QSS)
     else:
@@ -427,5 +445,7 @@ def apply_theme(app: QApplication, dark: bool = True) -> None:
         pal.setColor(QPalette.ColorRole.ButtonText, QColor("#1E293B"))
         pal.setColor(QPalette.ColorRole.Highlight, QColor("#2563EB"))
         pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#FFFFFF"))
+        pal.setColor(QPalette.ColorRole.ToolTipBase, QColor("#FFFFFF"))
+        pal.setColor(QPalette.ColorRole.ToolTipText, QColor("#0F172A"))
         app.setPalette(pal)
         app.setStyleSheet(LIGHT_QSS)
