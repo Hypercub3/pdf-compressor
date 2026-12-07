@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pdf-compressor"
+version = "1.0.0"
+description = "Production-quality Windows desktop PDF Compressor with hybrid Ghostscript, pikepdf, PyMuPDF, JBIG2, and JPEG 2000 pipelines."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "PySide6>=6.6.0",
+    "pikepdf>=8.10.0",
+    "PyMuPDF>=1.24.0",
+    "Pillow>=10.2.0",
+    "numpy>=1.26.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pyinstaller>=6.5.0",
+]
+
+[project.scripts]
+pdf-compressor = "pdf_compressor.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

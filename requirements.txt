@@ -1,0 +1,7 @@
+PySide6>=6.6.0
+pikepdf>=8.10.0
+PyMuPDF>=1.24.0
+Pillow>=10.2.0
+numpy>=1.26.0
+pytest>=8.0.0
+pyinstaller>=6.5.0

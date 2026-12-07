@@ -1,0 +1,586 @@
+"""Main PySide6 desktop application window for PDF Compressor."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import fitz
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import (
+    QApplication,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMessageBox,
+    QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
+    QSpinBox,
+    QSplitter,
+    QToolBar,
+    QVBoxLayout,
+    QWidget,
+)
+
+from pdf_compressor.core.models import (
+    CompressionResult,
+    JobItem,
+    JobStatus,
+    PassTelemetry,
+    PresetStore,
+    ToolPaths,
+    format_bytes,
+)
+from pdf_compressor.core.tools import detect_all_tools, discover_pdf_files
+from pdf_compressor.core.worker import BatchRunner
+from pdf_compressor.ui.inspector_dialog import InspectorDialog
+from pdf_compressor.ui.queue_widget import QueueWidget
+from pdf_compressor.ui.settings_panel import SettingsPanel
+from pdf_compressor.ui.theme import apply_theme
+
+
+class MainWindow(QMainWindow):
+    """Production-quality Windows desktop PDF Compressor main window."""
+
+    # Thread-safe Qt signals emitted from background worker callbacks
+    sig_job_status = Signal(str, object, str)  # (job_id, JobStatus, detail)
+    sig_job_progress = Signal(str, float, str)  # (job_id, progress, detail)
+    sig_job_telemetry = Signal(str, object)  # (job_id, PassTelemetry)
+    sig_job_finished = Signal(str, object)  # (job_id, CompressionResult)
+    sig_batch_done = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowTitle("PDF Compressor — Hybrid Desktop Optimizer")
+        self.resize(1380, 840)
+
+        self.preset_store = PresetStore()
+        prefs = self.preset_store.load_preferences()
+        self._dark_theme = bool(prefs.get("dark_theme", True))
+
+        default_workers = max(1, (os.cpu_count() or 2) // 2)
+        self.runner = BatchRunner(max_workers=int(prefs.get("workers", default_workers)))
+
+        self._build_toolbar(default_workers, prefs)
+        self._build_central_layout()
+
+        # Connect worker signals to main-thread slots
+        self.sig_job_status.connect(self._on_job_status)
+        self.sig_job_progress.connect(self._on_job_progress)
+        self.sig_job_telemetry.connect(self._on_job_telemetry)
+        self.sig_job_finished.connect(self._on_job_finished)
+        self.sig_batch_done.connect(self._on_batch_done)
+
+        # Restore saved tool paths & check external tools
+        tp = ToolPaths(
+            ghostscript_path=str(prefs.get("ghostscript_path", "")),
+            jbig2enc_path=str(prefs.get("jbig2enc_path", "")),
+        )
+        self.settings_panel.set_tool_paths(tp)
+        self._refresh_tool_banner()
+
+    # ------------------------------------------------------------------
+    # UI Construction
+    # ------------------------------------------------------------------
+
+    def _build_toolbar(self, default_workers: int, prefs: dict) -> None:
+        tb = QToolBar("Main Toolbar")
+        tb.setMovable(False)
+        self.addToolBar(tb)
+
+        self.btn_add_files = QPushButton("Add PDFs")
+        self.btn_add_files.clicked.connect(self._add_files_dialog)
+        tb.addWidget(self.btn_add_files)
+
+        self.btn_add_folder = QPushButton("Add Folder")
+        self.btn_add_folder.clicked.connect(self._add_folder_dialog)
+        tb.addWidget(self.btn_add_folder)
+
+        tb.addSeparator()
+
+        self.btn_start = QPushButton("Compress Queue")
+        self.btn_start.setObjectName("PrimaryButton")
+        self.btn_start.clicked.connect(self._start_batch)
+        tb.addWidget(self.btn_start)
+
+        self.btn_pause = QPushButton("Pause")
+        self.btn_pause.setEnabled(False)
+        self.btn_pause.clicked.connect(self._toggle_pause)
+        tb.addWidget(self.btn_pause)
+
+        self.btn_cancel = QPushButton("Cancel")
+        self.btn_cancel.setObjectName("DangerButton")
+        self.btn_cancel.setEnabled(False)
+        self.btn_cancel.clicked.connect(self._cancel_batch)
+        tb.addWidget(self.btn_cancel)
+
+        tb.addSeparator()
+
+        self.btn_inspect_sel = QPushButton("Inspect / Compare")
+        self.btn_inspect_sel.setEnabled(False)
+        self.btn_inspect_sel.clicked.connect(self._inspect_selected)
+        tb.addWidget(self.btn_inspect_sel)
+
+        self.btn_clear_done = QPushButton("Clear Done")
+        self.btn_clear_done.clicked.connect(self._clear_done)
+        tb.addWidget(self.btn_clear_done)
+
+        self.btn_clear_all = QPushButton("Clear All")
+        self.btn_clear_all.clicked.connect(self._clear_all)
+        tb.addWidget(self.btn_clear_all)
+
+        tb.addSeparator()
+
+        tb.addWidget(QLabel("  Workers: "))
+        self.spin_workers = QSpinBox()
+        self.spin_workers.setRange(1, max(1, os.cpu_count() or 8))
+        self.spin_workers.setValue(int(prefs.get("workers", default_workers)))
+        self.spin_workers.setToolTip("Number of parallel compression workers")
+        tb.addWidget(self.spin_workers)
+
+        spacer = QWidget()
+        spacer.setSizePolicy(spacer.sizePolicy().Policy.Expanding, spacer.sizePolicy().Policy.Preferred)
+        tb.addWidget(spacer)
+
+        self.btn_theme = QPushButton("Light Theme" if self._dark_theme else "Dark Theme")
+        self.btn_theme.clicked.connect(self._toggle_theme)
+        tb.addWidget(self.btn_theme)
+
+    def _build_central_layout(self) -> None:
+        central = QWidget()
+        self.setCentralWidget(central)
+        main_lay = QVBoxLayout(central)
+        main_lay.setContentsMargins(10, 8, 10, 8)
+        main_lay.setSpacing(8)
+
+        # Non-blocking external tool notice banner
+        self.notice_banner = QFrame()
+        self.notice_banner.setObjectName("NoticeBanner")
+        nb_lay = QHBoxLayout(self.notice_banner)
+        nb_lay.setContentsMargins(10, 4, 10, 4)
+        self.lbl_notice = QLabel("")
+        self.lbl_notice.setWordWrap(True)
+        btn_cfg_tools = QPushButton("Configure Tools")
+        btn_cfg_tools.setObjectName("ActionBtn")
+        btn_cfg_tools.setFixedHeight(26)
+        btn_cfg_tools.clicked.connect(lambda: self.settings_panel.show_tools_tab())
+        btn_dismiss = QPushButton("×")
+        btn_dismiss.setObjectName("IconBtn")
+        btn_dismiss.setFixedSize(26, 26)
+        btn_dismiss.clicked.connect(lambda: self.notice_banner.setVisible(False))
+        nb_lay.addWidget(self.lbl_notice, stretch=1)
+        nb_lay.addWidget(btn_cfg_tools)
+        nb_lay.addWidget(btn_dismiss)
+        self.notice_banner.setVisible(False)
+        main_lay.addWidget(self.notice_banner)
+
+        # Main Horizontal Splitter: Left = Queue + Telemetry, Right = Settings Panel
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+
+        left_pane = QWidget()
+        left_lay = QVBoxLayout(left_pane)
+        left_lay.setContentsMargins(0, 0, 4, 0)
+        left_lay.setSpacing(8)
+
+        self.queue_widget = QueueWidget()
+        self.queue_widget.paths_dropped.connect(self._enqueue_paths)
+        self.queue_widget.inspect_requested.connect(self._open_inspector)
+        self.queue_widget.open_output_requested.connect(self._open_output)
+        self.queue_widget.reveal_requested.connect(self._reveal_in_explorer)
+        self.queue_widget.retry_requested.connect(self._retry_job)
+        self.queue_widget.remove_requested.connect(self._remove_job)
+        self.queue_widget.selection_changed.connect(
+            lambda jid: self.btn_inspect_sel.setEnabled(bool(jid))
+        )
+        left_lay.addWidget(self.queue_widget, stretch=5)
+
+        # Overall batch progress bar
+        prog_row = QHBoxLayout()
+        self.lbl_overall = QLabel("Ready")
+        self.lbl_overall.setObjectName("MutedLabel")
+        self.overall_progress = QProgressBar()
+        self.overall_progress.setRange(0, 100)
+        self.overall_progress.setValue(0)
+        prog_row.addWidget(self.lbl_overall)
+        prog_row.addWidget(self.overall_progress, stretch=1)
+        left_lay.addLayout(prog_row)
+
+        # Compact live activity / telemetry log
+        self.log_box = QPlainTextEdit()
+        self.log_box.setReadOnly(True)
+        self.log_box.setMaximumHeight(115)
+        self.log_box.setPlaceholderText("Live compression telemetry and warnings will appear here...")
+        left_lay.addWidget(self.log_box)
+
+        self.settings_panel = SettingsPanel(self.preset_store)
+        self.settings_panel.setMinimumWidth(410)
+        self.settings_panel.setMaximumWidth(520)
+        self.settings_panel.tools_changed.connect(self._refresh_tool_banner)
+
+        splitter.addWidget(left_pane)
+        splitter.addWidget(self.settings_panel)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+        main_lay.addWidget(splitter, stretch=1)
+
+    # ------------------------------------------------------------------
+    # Queue Management
+    # ------------------------------------------------------------------
+
+    def _add_files_dialog(self) -> None:
+        files, _ = QFileDialog.getOpenFileNames(self, "Select PDF Files", "", "PDF Files (*.pdf)")
+        if files:
+            self._enqueue_paths(files)
+
+    def _add_folder_dialog(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Select Folder Containing PDFs")
+        if folder:
+            self._enqueue_paths([folder])
+
+    def _enqueue_paths(self, paths: list[str]) -> None:
+        recursive = self.settings_panel.recursive_scan_enabled()
+        discovered = discover_pdf_files(paths, recursive=recursive)
+        existing = {
+            os.path.normcase(os.path.abspath(j.input_path)) for j in self.queue_widget.jobs()
+        }
+        added = 0
+        for pdf_path, root_dir in discovered:
+            norm = os.path.normcase(os.path.abspath(str(pdf_path)))
+            if norm in existing:
+                continue
+            existing.add(norm)
+            size = pdf_path.stat().st_size if pdf_path.exists() else 0
+            pages = 0
+            try:
+                with fitz.open(str(pdf_path)) as doc:
+                    if not doc.is_encrypted:
+                        pages = len(doc)
+            except Exception:
+                pages = 0
+            job = JobItem(
+                input_path=str(pdf_path),
+                relative_root=str(root_dir) if root_dir else "",
+                page_count=pages,
+                original_size=size,
+                status=JobStatus.QUEUED,
+            )
+            self.queue_widget.add_job(job)
+            added += 1
+
+        if added:
+            self._append_log(f"Added {added} PDF file(s) to queue.")
+        elif paths:
+            self._append_log("No new PDF files found in the selected path(s).")
+
+    def _retry_job(self, job_id: str) -> None:
+        job = self.queue_widget.get_job(job_id)
+        if not job:
+            return
+        job.status = JobStatus.QUEUED
+        job.progress = 0.0
+        job.status_detail = "Re-queued"
+        job.result = None
+        self.queue_widget.update_job(job)
+
+    def _remove_job(self, job_id: str) -> None:
+        self.queue_widget.remove_job(job_id)
+
+    def _clear_done(self) -> None:
+        self.queue_widget.clear_completed()
+
+    def _clear_all(self) -> None:
+        if self.runner.is_running:
+            QMessageBox.information(self, "Batch Running", "Cancel the active batch before clearing all items.")
+            return
+        self.queue_widget.clear_all()
+        self.overall_progress.setValue(0)
+        self.lbl_overall.setText("Ready")
+
+    # ------------------------------------------------------------------
+    # Batch Execution Controls
+    # ------------------------------------------------------------------
+
+    def _start_batch(self) -> None:
+        if self.runner.is_running:
+            return
+        pending = [
+            j for j in self.queue_widget.jobs() if j.status in (JobStatus.QUEUED, JobStatus.CANCELLED)
+        ]
+        if not pending:
+            QMessageBox.information(
+                self,
+                "Nothing to Compress",
+                "Add PDF files or click Retry on completed/errored rows to compress them again.",
+            )
+            return
+
+        settings = self.settings_panel.collect_settings()
+        out_settings = self.settings_panel.collect_output_settings()
+        tool_paths = self.settings_panel.collect_tool_paths()
+        workers = self.spin_workers.value()
+
+        self._save_preferences()
+        self._set_running_ui(True)
+        self.overall_progress.setValue(0)
+        self.lbl_overall.setText(f"Compressing {len(pending)} file(s) with {workers} worker(s)...")
+        self._append_log(
+            f"Starting batch ({len(pending)} file(s), preset='{settings.preset_id}', "
+            f"target_mode={'ON' if settings.target_size.enabled else 'OFF'})..."
+        )
+
+        self.runner.run_batch(
+            jobs=pending,
+            settings=settings,
+            output_settings=out_settings,
+            tool_paths=tool_paths,
+            max_workers=workers,
+            on_status=lambda jid, st, msg: self.sig_job_status.emit(jid, st, msg),
+            on_progress=lambda jid, frac, msg: self.sig_job_progress.emit(jid, frac, msg),
+            on_telemetry=lambda jid, tel: self.sig_job_telemetry.emit(jid, tel),
+            on_finished=lambda jid, res: self.sig_job_finished.emit(jid, res),
+            on_batch_done=lambda: self.sig_batch_done.emit(),
+        )
+
+    def _toggle_pause(self) -> None:
+        if not self.runner.is_running:
+            return
+        if self.runner.is_paused:
+            self.runner.resume()
+            self.btn_pause.setText("Pause")
+            self.lbl_overall.setText("Resumed batch...")
+            self._append_log("Batch resumed.")
+        else:
+            self.runner.pause()
+            self.btn_pause.setText("Resume")
+            self.lbl_overall.setText("Paused (active files will finish, queued files paused)")
+            self._append_log("Batch paused.")
+
+    def _cancel_batch(self) -> None:
+        if not self.runner.is_running:
+            return
+        self.runner.cancel_all()
+        self.lbl_overall.setText("Cancelling active subprocesses...")
+        self._append_log("Cancellation requested — terminating active Ghostscript / jbig2enc processes...")
+
+    def _set_running_ui(self, running: bool) -> None:
+        self.btn_start.setEnabled(not running)
+        self.btn_pause.setEnabled(running)
+        self.btn_pause.setText("Pause")
+        self.btn_cancel.setEnabled(running)
+        self.spin_workers.setEnabled(not running)
+
+    # ------------------------------------------------------------------
+    # Worker Signal Handlers (Main Thread)
+    # ------------------------------------------------------------------
+
+    def _on_job_status(self, job_id: str, status: JobStatus, detail: str) -> None:
+        job = self.queue_widget.get_job(job_id)
+        if not job:
+            return
+        job.status = status
+        job.status_detail = detail
+        self.queue_widget.update_job(job)
+
+    def _on_job_progress(self, job_id: str, frac: float, detail: str) -> None:
+        job = self.queue_widget.get_job(job_id)
+        if not job:
+            return
+        job.progress = max(0.0, min(1.0, frac))
+        job.status_detail = detail
+        self.queue_widget.update_job(job)
+        self._update_overall_progress()
+
+    def _on_job_telemetry(self, job_id: str, tel: PassTelemetry) -> None:
+        job = self.queue_widget.get_job(job_id)
+        name = Path(job.input_path).name if job else job_id
+        self._append_log(f"[{name}] {tel.format_line()}")
+
+    def _on_job_finished(self, job_id: str, res: CompressionResult) -> None:
+        job = self.queue_widget.get_job(job_id)
+        if not job:
+            return
+        job.status = res.status
+        job.output_path = res.output_path
+        job.compressed_size = res.compressed_size
+        job.progress = 1.0 if res.status == JobStatus.DONE else 0.0
+        job.status_detail = res.message
+        job.result = res
+        self.queue_widget.update_job(job)
+        self._update_overall_progress()
+
+        fname = Path(job.input_path).name
+        if res.status == JobStatus.DONE:
+            self._append_log(
+                f"[{fname}] {res.message} "
+                f"({format_bytes(res.original_size)} -> {format_bytes(res.compressed_size)}, "
+                f"{res.savings_percent:.1f}% saved in {res.duration_sec:.1f}s)"
+            )
+            for w in res.warnings:
+                self._append_log(f"  Warning [{fname}]: {w}")
+        else:
+            self._append_log(f"[{fname}] {res.status.value}: {res.message}")
+
+        # Offer interactive password prompt if encrypted
+        if res.status == JobStatus.ERROR and "Password required" in res.message:
+            QTimer.singleShot(50, lambda j=job: self._prompt_password_for_job(j))
+
+    def _on_batch_done(self) -> None:
+        self._set_running_ui(False)
+        self._update_overall_progress()
+        self.lbl_overall.setText("Batch complete")
+        self._append_log("Batch finished.")
+
+    def _update_overall_progress(self) -> None:
+        jobs = self.queue_widget.jobs()
+        if not jobs:
+            self.overall_progress.setValue(0)
+            return
+        total = len(jobs)
+        acc = 0.0
+        for j in jobs:
+            if j.status in (JobStatus.DONE, JobStatus.SKIPPED, JobStatus.ERROR, JobStatus.CANCELLED):
+                acc += 1.0
+            elif j.status in (JobStatus.COMPRESSING, JobStatus.ANALYZING):
+                acc += j.progress
+        self.overall_progress.setValue(int(round((acc / total) * 100)))
+
+    # ------------------------------------------------------------------
+    # Per-Row Actions & Inspector
+    # ------------------------------------------------------------------
+
+    def _inspect_selected(self) -> None:
+        jid = self.queue_widget.selected_job_id()
+        if jid:
+            self._open_inspector(jid)
+
+    def _open_inspector(self, job_id: str) -> None:
+        job = self.queue_widget.get_job(job_id)
+        if not job:
+            return
+        dlg = InspectorDialog(
+            job=job,
+            settings=self.settings_panel.collect_settings(),
+            tool_paths=self.settings_panel.collect_tool_paths(),
+            parent=self,
+        )
+        dlg.overrides_updated.connect(self._on_overrides_updated)
+        dlg.exec()
+
+    def _on_overrides_updated(self, job_id: str, overrides: dict) -> None:
+        job = self.queue_widget.get_job(job_id)
+        if job:
+            job.page_overrides = dict(overrides)
+            self._append_log(
+                f"Updated per-page overrides for {Path(job.input_path).name}: {len(overrides)} override(s)."
+            )
+
+    def _open_output(self, job_id: str) -> None:
+        job = self.queue_widget.get_job(job_id)
+        if not job or not job.output_path or not Path(job.output_path).exists():
+            return
+        if os.name == "nt":
+            os.startfile(job.output_path)  # type: ignore[attr-defined]
+        else:
+            subprocess.Popen(["xdg-open", job.output_path])
+
+    def _reveal_in_explorer(self, job_id: str) -> None:
+        job = self.queue_widget.get_job(job_id)
+        if not job:
+            return
+        target = job.output_path if (job.output_path and Path(job.output_path).exists()) else job.input_path
+        if not Path(target).exists():
+            return
+        if os.name == "nt":
+            subprocess.Popen(["explorer", "/select,", os.path.normpath(target)])
+        else:
+            subprocess.Popen(["xdg-open", str(Path(target).parent)])
+
+    def _prompt_password_for_job(self, job: JobItem) -> None:
+        pwd, ok = QInputDialog.getText(
+            self,
+            "Encrypted PDF Password",
+            f"Enter password for '{Path(job.input_path).name}' (Cancel to keep skipped/error):",
+            QLineEdit.EchoMode.Password,
+        )
+        if ok and pwd:
+            job.password = pwd
+            job.status = JobStatus.QUEUED
+            job.status_detail = "Password set — ready to retry"
+            self.queue_widget.update_job(job)
+            self._append_log(f"Password stored for {Path(job.input_path).name}; click Compress Queue to retry.")
+
+    # ------------------------------------------------------------------
+    # Theme, Tool Banner & Lifecycle
+    # ------------------------------------------------------------------
+
+    def _toggle_theme(self) -> None:
+        self._dark_theme = not self._dark_theme
+        app = QApplication.instance()
+        if isinstance(app, QApplication):
+            apply_theme(app, dark=self._dark_theme)
+        self.btn_theme.setText("Light Theme" if self._dark_theme else "Dark Theme")
+        self._save_preferences()
+
+    def _refresh_tool_banner(self) -> None:
+        info = detect_all_tools(self.settings_panel.collect_tool_paths())
+        missing: list[str] = []
+        if not info["jbig2enc"].available:
+            missing.append(
+                "jbig2enc not found — 1-bit scans automatically use lossless CCITT Group 4 (/CCITTFaxDecode); "
+                "point to jbig2.exe in Output & Tools to enable JBIG2 symbol dictionaries."
+            )
+        if not info["ghostscript"].available:
+            missing.append(
+                "Ghostscript not found — standard presets use the pure-Python pikepdf/Pillow fallback."
+            )
+        if missing:
+            self.lbl_notice.setText("  |  ".join(missing))
+            self.notice_banner.setVisible(True)
+        else:
+            self.notice_banner.setVisible(False)
+
+    def _append_log(self, msg: str) -> None:
+        self.log_box.appendPlainText(msg)
+
+    def _save_preferences(self) -> None:
+        tp = self.settings_panel.collect_tool_paths()
+        self.preset_store.save_preferences(
+            {
+                "dark_theme": self._dark_theme,
+                "workers": self.spin_workers.value(),
+                "ghostscript_path": tp.ghostscript_path,
+                "jbig2enc_path": tp.jbig2enc_path,
+            }
+        )
+
+    def closeEvent(self, event) -> None:
+        self._save_preferences()
+        if self.runner.is_running:
+            self.runner.cancel_all()
+        super().closeEvent(event)
+
+
+def launch_gui() -> int:
+    """Create the HiDPI PySide6 application and run the desktop GUI event loop."""
+    QApplication.setHighDpiScaleFactorRoundingPolicy(
+        Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+    )
+    app = QApplication.instance() or QApplication(sys.argv)
+    assert isinstance(app, QApplication)
+    app.setApplicationName("PDF Compressor")
+    app.setOrganizationName("PDFCompressor")
+
+    prefs = PresetStore().load_preferences()
+    apply_theme(app, dark=bool(prefs.get("dark_theme", True)))
+
+    win = MainWindow()
+    win.show()
+    return app.exec()
