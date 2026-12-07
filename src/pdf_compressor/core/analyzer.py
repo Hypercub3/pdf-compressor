@@ -59,6 +59,12 @@ def _collect_subtree(
     if depth > 24:
         return
 
+    # Never cross into Page / Pages / Catalog dictionaries (e.g. via /Link /Dest or /A /D)
+    if isinstance(obj, pikepdf.Dictionary):
+        obj_type = str(obj.get("/Type", ""))
+        if obj_type in ("/Page", "/Pages", "/Catalog"):
+            return
+
     key = _obj_key(obj)
     if key is not None:
         if key in visited:
@@ -69,12 +75,12 @@ def _collect_subtree(
     if isinstance(obj, pikepdf.Stream):
         sdict = obj.stream_dict
         for k, v in sdict.items():
-            if str(k) in ("/Parent", "/P"):
+            if str(k) in ("/Parent", "/P", "/Pg"):
                 continue
             _collect_subtree(v, category, categories, visited, depth + 1)
     elif isinstance(obj, pikepdf.Dictionary):
         for k, v in obj.items():
-            if str(k) in ("/Parent", "/P", "/Prev", "/Next"):
+            if str(k) in ("/Parent", "/P", "/Pg", "/Prev", "/Next"):
                 continue
             _collect_subtree(v, category, categories, visited, depth + 1)
     elif isinstance(obj, pikepdf.Array):

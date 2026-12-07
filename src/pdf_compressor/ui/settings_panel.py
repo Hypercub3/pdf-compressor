@@ -9,6 +9,8 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
@@ -18,6 +20,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QRadioButton,
     QScrollArea,
@@ -1046,11 +1049,8 @@ class SettingsPanel(QWidget):
         name, ok = QInputDialog.getText(self, "Save Custom Preset", "Preset Name:", text=default_name)
         if not ok or not name.strip():
             return
-        desc, _ = QInputDialog.getText(
-            self,
-            "Preset Description",
-            "Short Description (optional):",
-            text=cur.description if (cur and not cur.builtin) else "",
+        desc = self._prompt_preset_description(
+            cur.description if (cur and not cur.builtin) else ""
         )
         pid = cur.id if (cur and not cur.builtin and cur.name == name.strip()) else f"custom-{uuid.uuid4().hex[:8]}"
         new_preset = Preset(
@@ -1062,6 +1062,34 @@ class SettingsPanel(QWidget):
         )
         self.preset_store.upsert_custom_preset(new_preset)
         self._reload_presets(select_id=pid)
+
+    def _prompt_preset_description(self, initial_text: str) -> str:
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Preset Description")
+        dlg.setSizeGripEnabled(True)
+        dlg.setMinimumSize(320, 180)
+        dlg.resize(480, 240)
+
+        layout = QVBoxLayout(dlg)
+        label = QLabel("Description (optional):", dlg)
+        layout.addWidget(label)
+
+        editor = QPlainTextEdit(dlg)
+        editor.setPlainText(initial_text)
+        editor.selectAll()
+        layout.addWidget(editor, stretch=1)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
+            dlg,
+        )
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        layout.addWidget(buttons)
+
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            return editor.toPlainText()
+        return ""
 
     def _duplicate_preset(self) -> None:
         cur = self.current_preset()

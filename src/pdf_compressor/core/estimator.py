@@ -108,6 +108,12 @@ def _walk_collect_keys(
     if depth > 22:
         return
 
+    # Never cross into Page / Pages / Catalog dictionaries (e.g. via /Link /Dest or /A /D)
+    if isinstance(obj, pikepdf.Dictionary):
+        obj_type = str(obj.get("/Type", ""))
+        if obj_type in ("/Page", "/Pages", "/Catalog"):
+            return
+
     key = _obj_key(obj)
     if key is not None:
         if key in seen_local:
@@ -140,7 +146,7 @@ def _walk_collect_keys(
 
         for k, v in d.items():
             ks = str(k)
-            if ks in ("/Parent", "/P", "/Prev", "/Next"):
+            if ks in ("/Parent", "/P", "/Pg", "/Prev", "/Next"):
                 continue
             sub_cat = "Private App Data (/PieceInfo)" if ks == "/PieceInfo" else category
             _walk_collect_keys(
@@ -989,19 +995,29 @@ def estimate_output_size(
     cat_estimates["Fonts"] += total_input_fonts * font_ratio
 
     # 4d. Shared non-font page XObjects (logos, watermarks, form templates)
+    # In Acrobat-Max, re-rendered pages (1-bit, MRC, photo) bake any shared XObjects
+    # into their per-page output (already accounted for in Step 4a); only vector pages
+    # preserve shared XObjects as separate streams.
+    if effective_engine == EngineKind.ACROBAT_MAX:
+        shared_keep_frac = strata_est_pages.get("vector", 0) / float(max(1, total_pages))
+    else:
+        shared_keep_frac = 1.0
+
     overall_payload_ratio = (
         max(0.05, min(1.05, total_sample_out_payload / total_sample_in_payload))
         if total_sample_in_payload > 1024.0
         else 0.85
     )
-    if full_scan.shared_by_cat.get("Images", 0) > 0:
+    if shared_keep_frac > 0.0 and full_scan.shared_by_cat.get("Images", 0) > 0:
         # Measure image ratio specifically if sample contained images
         s_in_img = src_sample_scan.total_category("Images")
         s_out_img = dst_sample_scan.total_category("Images")
         img_ratio = max(0.03, min(1.05, s_out_img / float(s_in_img))) if s_in_img > 512 else overall_payload_ratio
-        cat_estimates["Images"] += full_scan.shared_by_cat["Images"] * img_ratio
-    if full_scan.shared_by_cat.get("Page Content Streams", 0) > 0:
-        cat_estimates["Page Content Streams"] += full_scan.shared_by_cat["Page Content Streams"] * 0.85
+        cat_estimates["Images"] += full_scan.shared_by_cat["Images"] * img_ratio * shared_keep_frac
+    if shared_keep_frac > 0.0 and full_scan.shared_by_cat.get("Page Content Streams", 0) > 0:
+        cat_estimates["Page Content Streams"] += (
+            full_scan.shared_by_cat["Page Content Streams"] * 0.85 * shared_keep_frac
+        )
 
     # 4e. Document-level & cleanup-controlled categories
     strip_piece = settings.structure.strip_piece_info or settings.cleanup.strip_piece_info

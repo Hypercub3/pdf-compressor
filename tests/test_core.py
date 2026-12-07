@@ -903,6 +903,46 @@ def test_estimator_shared_objects_not_multiplied_and_error_handling(tmp_path: Pa
         estimate_output_size(src, settings, token=tok)
 
 
+def test_estimator_and_breakdown_ignore_cross_page_link_annotations(tmp_path: Path) -> None:
+    """Internal /Link annotations (/Dest or /A /GoTo) pointing to other pages must NOT
+    cause target pages' images to be misattributed to Annotations/Forms or shared_by_cat.
+    """
+    src = tmp_path / "linked_book_8p.pdf"
+    dst = tmp_path / "linked_book_8p_out.pdf"
+    doc = fitz.open()
+    for i in range(8):
+        _insert_scanned_page_with_ocr(
+            doc,
+            _make_text_scan_image(600, 800, dense_lines=16 + i),
+            ocr_text=f"Book page {i + 1}",
+        )
+    # TOC on page 0 links forward to pages 1..6; Index on page 7 links back to pages 1..6
+    for target in range(1, 7):
+        doc[0].insert_link({"kind": fitz.LINK_GOTO, "from": fitz.Rect(50, 50 + target * 25, 250, 70 + target * 25), "page": target})
+        doc[7].insert_link({"kind": fitz.LINK_GOTO, "from": fitz.Rect(50, 50 + target * 25, 250, 70 + target * 25), "page": target})
+    doc.save(str(src), deflate=False)
+    doc.close()
+
+    # 1. Size breakdown must attribute scanned pages to Images, NOT Annotations/Forms
+    bd = analyze_size_breakdown(src, classify_pages=False)
+    assert bd.categories["Images"] > bd.file_size * 0.70
+    assert bd.categories["Annotations/Forms"] < 32 * 1024
+
+    # 2. Estimator must stay close to actual Acrobat-Max compressed size
+    settings = get_builtin_preset("acrobat-max").settings
+    settings.mono.mono_codec = MonoCodec.CCITT
+    settings.structure.linearize = False
+
+    est = estimate_output_size(src, settings, max_sample_pages=4)
+    assert est.error == ""
+    assert est.category_estimates.get("Annotations/Forms", 0) < 32 * 1024
+
+    res = compress_pdf(src, dst, settings)
+    assert res.status == JobStatus.DONE
+    rel_err = abs(est.estimated_bytes - res.compressed_size) / max(1, res.compressed_size)
+    assert rel_err < 0.35, f"Estimate {est.estimated_bytes} vs actual {res.compressed_size} (rel_err={rel_err:.2%})"
+
+
 # ---------------------------------------------------------------------------
 # 9. Phase 1-5 Maximum Compression Suite Tests
 # ---------------------------------------------------------------------------
