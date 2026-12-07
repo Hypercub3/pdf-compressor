@@ -9,7 +9,7 @@ from pathlib import Path
 
 import fitz
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QAction
+from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -48,6 +48,21 @@ from pdf_compressor.ui.theme import apply_theme
 from pdf_compressor.ui.tooltips import MAIN_TOOLTIPS, set_tooltip
 
 
+def _resolve_app_icon() -> QIcon:
+    """Locate the bundled application icon (supports source tree and PyInstaller)."""
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        base = Path(meipass) / "pdf_compressor" / "assets"
+        candidates.extend([base / "app_icon.ico", base / "app_icon.png"])
+    local_assets = Path(__file__).resolve().parent.parent / "assets"
+    candidates.extend([local_assets / "app_icon.ico", local_assets / "app_icon.png"])
+    for path in candidates:
+        if path.is_file():
+            return QIcon(str(path))
+    return QIcon()
+
+
 class MainWindow(QMainWindow):
     """Production-quality Windows desktop PDF Compressor main window."""
 
@@ -61,6 +76,9 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("PDF Compressor — Hybrid Desktop Optimizer")
+        app_icon = _resolve_app_icon()
+        if not app_icon.isNull():
+            self.setWindowIcon(app_icon)
         self.resize(1380, 840)
 
         self.preset_store = PresetStore()
@@ -600,6 +618,13 @@ class MainWindow(QMainWindow):
 
 def launch_gui() -> int:
     """Create the HiDPI PySide6 application and run the desktop GUI event loop."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("PDFCompressor.DesktopApp")
+        except Exception:
+            pass
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
     )
@@ -607,6 +632,9 @@ def launch_gui() -> int:
     assert isinstance(app, QApplication)
     app.setApplicationName("PDF Compressor")
     app.setOrganizationName("PDFCompressor")
+    app_icon = _resolve_app_icon()
+    if not app_icon.isNull():
+        app.setWindowIcon(app_icon)
 
     prefs = PresetStore().load_preferences()
     apply_theme(app, dark=bool(prefs.get("dark_theme", True)))

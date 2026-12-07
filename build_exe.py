@@ -11,6 +11,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 ENTRY = ROOT / "src" / "pdf_compressor" / "__main__.py"
+ASSETS_DIR = ROOT / "src" / "pdf_compressor" / "assets"
+ICON_FILE = ASSETS_DIR / "app_icon.ico"
 
 # Exclude heavy third-party packages and unused PySide6 modules (GUI only uses QtCore/QtGui/QtWidgets)
 EXCLUDED_MODULES = [
@@ -131,6 +133,11 @@ def build(onefile: bool = False) -> int:
     ]
     for mod in EXCLUDED_MODULES:
         cmd.extend(["--exclude-module", mod])
+
+    if ICON_FILE.is_file():
+        cmd.extend(["--icon", str(ICON_FILE)])
+    if ASSETS_DIR.is_dir():
+        cmd.extend(["--add-data", f"{ASSETS_DIR}{os.pathsep}pdf_compressor/assets"])
 
     cmd.append("--onefile" if onefile else "--onedir")
     cmd.append(str(ENTRY))

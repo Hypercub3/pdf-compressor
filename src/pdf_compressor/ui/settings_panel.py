@@ -125,17 +125,20 @@ class SettingsPanel(QWidget):
 
         btn_row = QHBoxLayout()
         self.btn_save_preset = QPushButton("Save")
+        self.btn_update_preset = QPushButton("Update")
         self.btn_dup_preset = QPushButton("Duplicate")
         self.btn_del_preset = QPushButton("Delete")
         self.btn_imp_preset = QPushButton("Import")
         self.btn_exp_preset = QPushButton("Export")
         set_tooltip(self.btn_save_preset, SETTINGS_TOOLTIPS["btn_save_preset"])
+        set_tooltip(self.btn_update_preset, SETTINGS_TOOLTIPS["btn_update_preset"])
         set_tooltip(self.btn_dup_preset, SETTINGS_TOOLTIPS["btn_dup_preset"])
         set_tooltip(self.btn_del_preset, SETTINGS_TOOLTIPS["btn_del_preset"])
         set_tooltip(self.btn_imp_preset, SETTINGS_TOOLTIPS["btn_imp_preset"])
         set_tooltip(self.btn_exp_preset, SETTINGS_TOOLTIPS["btn_exp_preset"])
         for b in (
             self.btn_save_preset,
+            self.btn_update_preset,
             self.btn_dup_preset,
             self.btn_del_preset,
             self.btn_imp_preset,
@@ -147,6 +150,7 @@ class SettingsPanel(QWidget):
         p_lay.addLayout(btn_row)
 
         self.btn_save_preset.clicked.connect(self._save_custom_preset)
+        self.btn_update_preset.clicked.connect(self._update_custom_preset)
         self.btn_dup_preset.clicked.connect(self._duplicate_preset)
         self.btn_del_preset.clicked.connect(self._delete_preset)
         self.btn_imp_preset.clicked.connect(self._import_preset)
@@ -1039,6 +1043,7 @@ class SettingsPanel(QWidget):
         preset = self._presets[idx]
         self.lbl_preset_desc.setText(preset.description)
         set_tooltip(self.lbl_preset_desc, build_preset_tooltip(preset))
+        self.btn_update_preset.setEnabled(not preset.builtin)
         self.btn_del_preset.setEnabled(not preset.builtin)
         self.load_settings(preset.settings)
         self.settings_changed.emit()
@@ -1049,7 +1054,7 @@ class SettingsPanel(QWidget):
         name, ok = QInputDialog.getText(self, "Save Custom Preset", "Preset Name:", text=default_name)
         if not ok or not name.strip():
             return
-        desc = self._prompt_preset_description(
+        desc, _ = self._prompt_preset_description(
             cur.description if (cur and not cur.builtin) else ""
         )
         pid = cur.id if (cur and not cur.builtin and cur.name == name.strip()) else f"custom-{uuid.uuid4().hex[:8]}"
@@ -1063,7 +1068,32 @@ class SettingsPanel(QWidget):
         self.preset_store.upsert_custom_preset(new_preset)
         self._reload_presets(select_id=pid)
 
-    def _prompt_preset_description(self, initial_text: str) -> str:
+    def _update_custom_preset(self) -> None:
+        cur = self.current_preset()
+        if not cur or cur.builtin:
+            return
+        name, ok = QInputDialog.getText(
+            self,
+            "Update Custom Preset",
+            "Preset Name:",
+            text=cur.name,
+        )
+        if not ok or not name.strip():
+            return
+        desc, ok = self._prompt_preset_description(cur.description)
+        if not ok:
+            return
+        updated_preset = Preset(
+            id=cur.id,
+            name=name.strip(),
+            description=desc.strip() or "User-defined custom compression preset.",
+            builtin=False,
+            settings=self.collect_settings(),
+        )
+        self.preset_store.upsert_custom_preset(updated_preset)
+        self._reload_presets(select_id=cur.id)
+
+    def _prompt_preset_description(self, initial_text: str) -> tuple[str, bool]:
         dlg = QDialog(self)
         dlg.setWindowTitle("Preset Description")
         dlg.setSizeGripEnabled(True)
@@ -1088,8 +1118,8 @@ class SettingsPanel(QWidget):
         layout.addWidget(buttons)
 
         if dlg.exec() == QDialog.DialogCode.Accepted:
-            return editor.toPlainText()
-        return ""
+            return editor.toPlainText(), True
+        return "", False
 
     def _duplicate_preset(self) -> None:
         cur = self.current_preset()

@@ -371,6 +371,11 @@ SETTINGS_TOOLTIPS: dict[str, str] = {
         "Save all current settings across every tab as a reusable custom preset stored in your user profile (%APPDATA%\\PDFCompressor\\custom_presets.json).",
         tip="Keep the active custom preset's name to update it in place, or enter a new name to create another.",
     ),
+    "btn_update_preset": format_tooltip(
+        "Update Custom Preset",
+        "Update the currently selected custom preset's name, description, and compression settings in place.",
+        caution="Built-in presets cannot be updated; use Save or Duplicate instead.",
+    ),
     "btn_dup_preset": format_tooltip(
         "Duplicate Preset",
         "Clone the currently selected preset (including built-in presets) into a new editable custom preset.",
