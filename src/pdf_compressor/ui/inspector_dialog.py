@@ -622,6 +622,7 @@ class InspectorDialog(QDialog):
         self.combo_override.addItem("Auto", PageOverride.AUTO)
         self.combo_override.addItem("Force 1-Bit JBIG2", PageOverride.FORCE_1BIT)
         self.combo_override.addItem("Force 1-Bit CCITT G4", PageOverride.FORCE_1BIT_CCITT)
+        self.combo_override.addItem("Force Hybrid MRC", PageOverride.FORCE_MRC)
         self.combo_override.addItem("Force Grayscale", PageOverride.FORCE_GRAYSCALE)
         self.combo_override.addItem("Force Color", PageOverride.FORCE_COLOR)
         self.combo_override.currentIndexChanged.connect(self._on_override_changed)
@@ -835,7 +836,11 @@ class InspectorDialog(QDialog):
                 cls = None
         if cls is not None:
             cls.applied_override = self.overrides.get(page_index, PageOverride.AUTO)
-            badge = cls.badge_label(self.settings.mono.photo_codec, self.settings.mono.mono_codec)
+            badge = cls.badge_label(
+                self.settings.mono.photo_codec,
+                self.settings.mono.mono_codec,
+                self.settings.mono.mixed_mode,
+            )
             self.lbl_page_badge.setText(badge)
             self.lbl_page_badge.setToolTip(cls.reason)
         else:

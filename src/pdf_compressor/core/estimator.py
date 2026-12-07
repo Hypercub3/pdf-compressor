@@ -56,12 +56,13 @@ from pdf_compressor.core.tools import (
 ProgressCallback = Callable[[float, str], None]
 
 _SCALABLE_PAGE_CATS = ("Images", "Page Content Streams", "Annotations/Forms")
-_FIXED_DPI_ROUTES = frozenset({"1bit", "1bit_ccitt", "gray_photo", "color_photo"})
+_FIXED_DPI_ROUTES = frozenset({"1bit", "1bit_ccitt", "mixed_mrc", "gray_photo", "color_photo"})
 
 _ROUTE_LABELS: dict[str, str] = {
     "vector": "Vector",
     "1bit": "1-Bit Text (JBIG2/CCITT)",
     "1bit_ccitt": "1-Bit CCITT G4",
+    "mixed_mrc": "Mixed Text+Color (Hybrid MRC)",
     "gray_photo": "Gray Photo",
     "color_photo": "Color Photo",
     "all": "All Pages",
@@ -464,7 +465,11 @@ def _resolve_effective_engine(
         return settings.engine
     is_lossless = (not settings.images.enable_downsample) and settings.images.codec == ImageCodec.FLATE
     gs_avail = find_ghostscript(tool_paths.ghostscript_path if tool_paths else "").available
-    if not is_lossless and gs_avail and settings.images.codec != ImageCodec.JPX:
+    if (
+        not is_lossless
+        and gs_avail
+        and settings.images.codec not in (ImageCodec.JPX, ImageCodec.INDEXED_FLATE)
+    ):
         return EngineKind.GHOSTSCRIPT
     return EngineKind.PYTHON
 
@@ -961,7 +966,7 @@ def estimate_output_size(
     if dst_sample_scan.jbig2_globals_bytes > 0:
         est_jb_pages = max(
             dst_sample_scan.jbig2_page_count,
-            strata_est_pages.get("1bit", 0),
+            strata_est_pages.get("1bit", 0) + strata_est_pages.get("mixed_mrc", 0),
         )
         chunk_size = max(1, int(settings.mono.jbig2_chunk_size))
         num_chunks = max(1, math.ceil(est_jb_pages / chunk_size))
@@ -1022,7 +1027,11 @@ def estimate_output_size(
     orig_struct = float(full_scan.total_category("Structure/Other"))
     if orig_struct > 0.0:
         # Blend lightly with compressed original structure when structure is unusually large (e.g. deep outlines)
-        if not settings.cleanup.strip_bookmarks and orig_struct > struct_proj * 2.5:
+        if (
+            not settings.cleanup.strip_bookmarks
+            and not settings.cleanup.strip_struct_tree
+            and orig_struct > struct_proj * 2.5
+        ):
             struct_proj = min(orig_struct * 0.65, struct_proj + orig_struct * 0.25)
     cat_estimates["Structure/Other"] += struct_proj
 

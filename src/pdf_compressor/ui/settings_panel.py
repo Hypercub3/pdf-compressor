@@ -38,6 +38,7 @@ from pdf_compressor.core.models import (
     FormHandling,
     ImageCodec,
     JBIG2Mode,
+    MixedPageMode,
     MonoCodec,
     MonoConversionMode,
     OutputMode,
@@ -196,10 +197,11 @@ class SettingsPanel(QWidget):
         self.combo_filter.addItem("Subsample", DownsampleFilter.SUBSAMPLE)
 
         self.combo_img_codec = QComboBox()
-        self.combo_img_codec.addItem("Auto", ImageCodec.AUTO)
-        self.combo_img_codec.addItem("JPEG (/DCTDecode)", ImageCodec.JPEG)
+        self.combo_img_codec.addItem("Auto (Photo JPEG / UI Indexed Shootout)", ImageCodec.AUTO)
+        self.combo_img_codec.addItem("JPEG (/DCTDecode Progressive)", ImageCodec.JPEG)
         self.combo_img_codec.addItem("JPEG 2000 (/JPXDecode)", ImageCodec.JPX)
-        self.combo_img_codec.addItem("Flate / Lossless", ImageCodec.FLATE)
+        self.combo_img_codec.addItem("Indexed Flate (UI / Diagrams)", ImageCodec.INDEXED_FLATE)
+        self.combo_img_codec.addItem("Flate / Lossless (PNG Predictor 15)", ImageCodec.FLATE)
         self.combo_img_codec.addItem("JBIG2", ImageCodec.JBIG2)
 
         q_row = QHBoxLayout()
@@ -218,15 +220,40 @@ class SettingsPanel(QWidget):
         self.combo_color_conv.addItem("Convert to Grayscale", ColorConversion.GRAYSCALE)
         self.combo_color_conv.addItem("Convert to Monochrome B&W", ColorConversion.MONOCHROME)
 
+        self.spin_ssim_floor = QDoubleSpinBox()
+        self.spin_ssim_floor.setRange(0.0, 0.99)
+        self.spin_ssim_floor.setSingleStep(0.02)
+        self.spin_ssim_floor.setDecimals(2)
+        self.spin_ssim_floor.setSpecialValueText("Off (Fixed Quality)")
+        self.spin_ssim_floor.setValue(0.0)
+        self.spin_ssim_floor.setToolTip(
+            "0.00 = Off. Set e.g. 0.95-0.97 to automatically raise quality on detailed charts/text images if SSIM drops below floor."
+        )
+
         form.addRow("Color Target / Threshold:", self._pair(self.spin_color_dpi, self.spin_color_thresh))
         form.addRow("Gray Target / Threshold:", self._pair(self.spin_gray_dpi, self.spin_gray_thresh))
         form.addRow("Mono Target / Threshold:", self._pair(self.spin_mono_dpi, self.spin_mono_thresh))
         form.addRow("Downsample Filter:", self.combo_filter)
         form.addRow("Image Codec:", self.combo_img_codec)
         form.addRow("JPEG / JP2 Quality:", q_row)
+        form.addRow("Perceptual SSIM Floor:", self.spin_ssim_floor)
         form.addRow("Color Conversion:", self.combo_color_conv)
 
         lay.addLayout(form)
+
+        self.chk_auto_gray = QCheckBox("Auto-demote neutral RGB images to Grayscale")
+        self.chk_opt_smask = QCheckBox("Optimize /SMask alpha & drop all-opaque masks")
+        self.chk_crop_clipped = QCheckBox("Trim hidden off-page pixels on unshared images")
+        self.chk_lossless_jpeg = QCheckBox("Losslessly strip JPEG EXIF/APPn bloat in Lossless mode")
+        for chk in (
+            self.chk_auto_gray,
+            self.chk_opt_smask,
+            self.chk_crop_clipped,
+            self.chk_lossless_jpeg,
+        ):
+            chk.setChecked(True)
+            lay.addWidget(chk)
+
         lay.addStretch()
 
         self.chk_downsample.toggled.connect(self._sync_enabled_states)
@@ -295,6 +322,12 @@ class SettingsPanel(QWidget):
         self.chk_bg_norm.setChecked(True)
         self.chk_despeckle = QCheckBox("Auto-Despeckle (Remove 1-3 px scanner dust)")
         self.chk_despeckle.setChecked(True)
+        self.chk_clean_margins = QCheckBox("Clean scanner border bars && margin punch holes")
+        self.chk_clean_margins.setChecked(True)
+        self.chk_stroke_smooth = QCheckBox("Smooth 1-px stroke notches (boosts JBIG2/CCITT)")
+        self.chk_stroke_smooth.setChecked(True)
+        self.chk_auto_deskew = QCheckBox("Auto-deskew tilted scans (skips pages with OCR)")
+        self.chk_auto_deskew.setChecked(False)
 
         hp_row = QHBoxLayout()
         self.slider_halftone = QSlider(Qt.Orientation.Horizontal)
@@ -317,6 +350,9 @@ class SettingsPanel(QWidget):
         fb.addRow("Darkness / Bleed Bias:", bias_row)
         fb.addRow("", self.chk_bg_norm)
         fb.addRow("", self.chk_despeckle)
+        fb.addRow("", self.chk_clean_margins)
+        fb.addRow("", self.chk_stroke_smooth)
+        fb.addRow("", self.chk_auto_deskew)
         fb.addRow("Halftone/Photo Protect:", hp_row)
         lay.addWidget(g_bin)
 
@@ -350,9 +386,26 @@ class SettingsPanel(QWidget):
         fj.addRow("JBIG2Globals Chunk:", self.spin_jbig2_chunk)
         lay.addWidget(self.group_jbig2)
 
-        # Photo Page Routing Group (Acrobat-Max)
-        g_photo = QGroupBox("Photo / Continuous-Tone Pages (Acrobat-Max)")
+        # Mixed MRC & Photo Page Routing Group (Acrobat-Max)
+        g_photo = QGroupBox("Mixed MRC && Photo Pages (Acrobat-Max)")
         fp = QFormLayout(g_photo)
+
+        self.combo_mixed_mode = QComboBox()
+        self.combo_mixed_mode.addItem("Auto (Hybrid MRC / ROI Cutout)", MixedPageMode.AUTO)
+        self.combo_mixed_mode.addItem("Hybrid 2/3-Layer MRC", MixedPageMode.MRC)
+        self.combo_mixed_mode.addItem("1-Bit Base + Photo ROI Cutouts", MixedPageMode.ROI_CUTOUT)
+        self.combo_mixed_mode.addItem("Off (Whole-Page Photo)", MixedPageMode.OFF)
+        self.combo_mixed_mode.setToolTip(
+            "Decomposes mixed text + photo/color scan pages into razor-sharp 300 DPI 1-bit text "
+            "over an inpainted low-DPI photo background instead of blurring the whole page."
+        )
+
+        self.spin_mrc_bg_dpi = QSpinBox()
+        self.spin_mrc_bg_dpi.setRange(72, 250)
+        self.spin_mrc_bg_dpi.setSingleStep(10)
+        self.spin_mrc_bg_dpi.setValue(120)
+        self.spin_mrc_bg_dpi.setSuffix(" DPI")
+
         self.spin_photo_dpi = QSpinBox()
         self.spin_photo_dpi.setRange(72, 300)
         self.spin_photo_dpi.setSingleStep(10)
@@ -373,15 +426,18 @@ class SettingsPanel(QWidget):
         pq_row.addWidget(self.slider_photo_quality)
         pq_row.addWidget(self.lbl_photo_quality)
 
+        fp.addRow("Mixed Text+Color Pages:", self.combo_mixed_mode)
+        fp.addRow("MRC Background DPI:", self.spin_mrc_bg_dpi)
         fp.addRow("Photo Target DPI:", self.spin_photo_dpi)
-        fp.addRow("Photo Codec:", self.combo_photo_codec)
-        fp.addRow("Photo Quality:", pq_row)
+        fp.addRow("Photo / MRC Codec:", self.combo_photo_codec)
+        fp.addRow("Photo / MRC Quality:", pq_row)
         lay.addWidget(g_photo)
         lay.addStretch()
 
         self.combo_mono_codec.currentIndexChanged.connect(self._sync_enabled_states)
         self.combo_bin_method.currentIndexChanged.connect(self._sync_enabled_states)
         self.combo_jbig2_mode.currentIndexChanged.connect(self._sync_enabled_states)
+        self.combo_mixed_mode.currentIndexChanged.connect(self._sync_enabled_states)
         return w
 
     def _build_structure_tab(self) -> QWidget:
@@ -404,10 +460,13 @@ class SettingsPanel(QWidget):
         form.addRow("Target PDF Version:", self.combo_pdf_ver)
         lay.addLayout(form)
 
-        self.chk_subset_fonts = QCheckBox("Subset embedded fonts")
+        self.chk_subset_fonts = QCheckBox("Subset embedded fonts (PyMuPDF & Ghostscript)")
+        self.chk_opt_ocr_fonts = QCheckBox("Zero-byte embedded fonts used solely for invisible OCR (3 Tr)")
         self.chk_compress_streams = QCheckBox("Compress & recompress Flate content streams")
+        self.chk_compact_vectors = QCheckBox("Compact vector path coordinate precision (0.01 pt)")
+        self.chk_prune_res = QCheckBox("Prune unused per-page font & XObject resource entries")
         self.chk_obj_streams = QCheckBox("Enable PDF 1.5+ compressed object streams")
-        self.chk_dedup_xobj = QCheckBox("Deduplicate identical image & font XObjects")
+        self.chk_dedup_xobj = QCheckBox("Deduplicate identical image, font & ICC XObjects")
         self.chk_struct_piece = QCheckBox("Strip /PieceInfo private application data")
         self.chk_remove_unused = QCheckBox("Remove unreferenced / orphaned objects")
         self.chk_linearize = QCheckBox("Linearize for Fast Web View")
@@ -418,7 +477,10 @@ class SettingsPanel(QWidget):
 
         for chk in (
             self.chk_subset_fonts,
+            self.chk_opt_ocr_fonts,
             self.chk_compress_streams,
+            self.chk_compact_vectors,
+            self.chk_prune_res,
             self.chk_obj_streams,
             self.chk_dedup_xobj,
             self.chk_struct_piece,
@@ -443,6 +505,9 @@ class SettingsPanel(QWidget):
         self.chk_strip_links = QCheckBox("Strip hyperlinks")
         self.chk_strip_js = QCheckBox("Strip JavaScript & document actions")
         self.chk_strip_attach = QCheckBox("Strip embedded file attachments")
+        self.chk_strip_struct_tree = QCheckBox("Strip accessibility structure tags (/StructTreeRoot)")
+        self.chk_strip_hidden_layers = QCheckBox("Strip hidden Optional Content layers (OFF OCGs)")
+        self.chk_strip_output_intents = QCheckBox("Strip /OutputIntents CMYK ICC profiles")
 
         form = QFormLayout()
         self.combo_forms = QComboBox()
@@ -460,6 +525,9 @@ class SettingsPanel(QWidget):
             self.chk_strip_links,
             self.chk_strip_js,
             self.chk_strip_attach,
+            self.chk_strip_struct_tree,
+            self.chk_strip_hidden_layers,
+            self.chk_strip_output_intents,
         ):
             lay.addWidget(chk)
         lay.addLayout(form)
@@ -605,6 +673,9 @@ class SettingsPanel(QWidget):
         bin_method = self.combo_bin_method.currentData()
         self.slider_fixed_thresh.setEnabled(bin_method == BinarizeMethod.FIXED)
 
+        mixed_mode = self.combo_mixed_mode.currentData()
+        self.spin_mrc_bg_dpi.setEnabled(mixed_mode != MixedPageMode.OFF)
+
         is_custom_dir = self.combo_out_mode.currentData() == OutputMode.CUSTOM_DIR
         self.edit_out_dir.setEnabled(is_custom_dir)
         self.btn_browse_out.setEnabled(is_custom_dir)
@@ -638,7 +709,12 @@ class SettingsPanel(QWidget):
             self._set_combo_by_data(self.combo_filter, s.images.downsample_filter)
             self._set_combo_by_data(self.combo_img_codec, s.images.codec)
             self.slider_quality.setValue(s.images.quality)
+            self.spin_ssim_floor.setValue(s.images.ssim_floor)
             self._set_combo_by_data(self.combo_color_conv, s.images.color_conversion)
+            self.chk_auto_gray.setChecked(s.images.auto_grayscale_neutral)
+            self.chk_opt_smask.setChecked(s.images.optimize_smask)
+            self.chk_crop_clipped.setChecked(s.images.crop_clipped_images)
+            self.chk_lossless_jpeg.setChecked(s.images.lossless_jpeg_optimize)
 
             self._set_combo_by_data(self.combo_mono_mode, s.mono.mode)
             self._set_combo_by_data(self.combo_mono_codec, s.mono.mono_codec)
@@ -648,10 +724,15 @@ class SettingsPanel(QWidget):
             self.slider_darkness.setValue(int(round(s.mono.darkness_bias * 100)))
             self.chk_bg_norm.setChecked(s.mono.background_normalize)
             self.chk_despeckle.setChecked(s.mono.auto_despeckle)
+            self.chk_clean_margins.setChecked(s.mono.clean_margins)
+            self.chk_stroke_smooth.setChecked(s.mono.stroke_smooth)
+            self.chk_auto_deskew.setChecked(s.mono.auto_deskew)
             self.slider_halftone.setValue(int(round(s.mono.halftone_protection * 100)))
             self._set_combo_by_data(self.combo_jbig2_mode, s.mono.jbig2_mode)
             self.spin_jbig2_thresh.setValue(s.mono.jbig2_threshold)
             self.spin_jbig2_chunk.setValue(s.mono.jbig2_chunk_size)
+            self._set_combo_by_data(self.combo_mixed_mode, s.mono.mixed_mode)
+            self.spin_mrc_bg_dpi.setValue(s.mono.mrc_bg_dpi)
             self.spin_photo_dpi.setValue(s.mono.photo_dpi)
             self._set_combo_by_data(self.combo_photo_codec, s.mono.photo_codec)
             self.slider_photo_quality.setValue(s.mono.photo_quality)
@@ -659,7 +740,10 @@ class SettingsPanel(QWidget):
             self._set_combo_by_data(self.combo_engine, s.engine)
             self._set_combo_by_data(self.combo_pdf_ver, s.structure.target_pdf_version)
             self.chk_subset_fonts.setChecked(s.structure.subset_fonts)
+            self.chk_opt_ocr_fonts.setChecked(s.structure.optimize_ocr_fonts)
             self.chk_compress_streams.setChecked(s.structure.compress_streams)
+            self.chk_compact_vectors.setChecked(s.structure.compact_vector_streams)
+            self.chk_prune_res.setChecked(s.structure.prune_page_resources)
             self.chk_obj_streams.setChecked(s.structure.object_streams)
             self.chk_dedup_xobj.setChecked(s.structure.deduplicate_xobjects)
             self.chk_struct_piece.setChecked(s.structure.strip_piece_info)
@@ -676,6 +760,9 @@ class SettingsPanel(QWidget):
             self.chk_strip_links.setChecked(s.cleanup.strip_hyperlinks)
             self.chk_strip_js.setChecked(s.cleanup.strip_javascript)
             self.chk_strip_attach.setChecked(s.cleanup.strip_attachments)
+            self.chk_strip_struct_tree.setChecked(s.cleanup.strip_struct_tree)
+            self.chk_strip_hidden_layers.setChecked(s.cleanup.strip_hidden_layers)
+            self.chk_strip_output_intents.setChecked(s.cleanup.strip_output_intents)
 
             self._sync_enabled_states()
         finally:
@@ -705,7 +792,12 @@ class SettingsPanel(QWidget):
         s.images.downsample_filter = self.combo_filter.currentData() or DownsampleFilter.BICUBIC
         s.images.codec = self.combo_img_codec.currentData() or ImageCodec.AUTO
         s.images.quality = int(self.slider_quality.value())
+        s.images.ssim_floor = float(self.spin_ssim_floor.value())
         s.images.color_conversion = self.combo_color_conv.currentData() or ColorConversion.ORIGINAL
+        s.images.auto_grayscale_neutral = self.chk_auto_gray.isChecked()
+        s.images.optimize_smask = self.chk_opt_smask.isChecked()
+        s.images.crop_clipped_images = self.chk_crop_clipped.isChecked()
+        s.images.lossless_jpeg_optimize = self.chk_lossless_jpeg.isChecked()
 
         s.mono.mode = self.combo_mono_mode.currentData() or MonoConversionMode.AUTO
         s.mono.mono_codec = self.combo_mono_codec.currentData() or MonoCodec.AUTO
@@ -715,17 +807,25 @@ class SettingsPanel(QWidget):
         s.mono.darkness_bias = self.slider_darkness.value() / 100.0
         s.mono.background_normalize = self.chk_bg_norm.isChecked()
         s.mono.auto_despeckle = self.chk_despeckle.isChecked()
+        s.mono.clean_margins = self.chk_clean_margins.isChecked()
+        s.mono.stroke_smooth = self.chk_stroke_smooth.isChecked()
+        s.mono.auto_deskew = self.chk_auto_deskew.isChecked()
         s.mono.halftone_protection = self.slider_halftone.value() / 100.0
         s.mono.jbig2_mode = self.combo_jbig2_mode.currentData() or JBIG2Mode.SAFE_SYMBOL
         s.mono.jbig2_threshold = float(self.spin_jbig2_thresh.value())
         s.mono.jbig2_chunk_size = int(self.spin_jbig2_chunk.value())
+        s.mono.mixed_mode = self.combo_mixed_mode.currentData() or MixedPageMode.AUTO
+        s.mono.mrc_bg_dpi = int(self.spin_mrc_bg_dpi.value())
         s.mono.photo_dpi = int(self.spin_photo_dpi.value())
         s.mono.photo_codec = self.combo_photo_codec.currentData() or PhotoCodec.JPX
         s.mono.photo_quality = int(self.slider_photo_quality.value())
 
         s.structure.target_pdf_version = str(self.combo_pdf_ver.currentData() or "1.5")
         s.structure.subset_fonts = self.chk_subset_fonts.isChecked()
+        s.structure.optimize_ocr_fonts = self.chk_opt_ocr_fonts.isChecked()
         s.structure.compress_streams = self.chk_compress_streams.isChecked()
+        s.structure.compact_vector_streams = self.chk_compact_vectors.isChecked()
+        s.structure.prune_page_resources = self.chk_prune_res.isChecked()
         s.structure.object_streams = self.chk_obj_streams.isChecked()
         s.structure.deduplicate_xobjects = self.chk_dedup_xobj.isChecked()
         s.structure.strip_piece_info = self.chk_struct_piece.isChecked()
@@ -741,6 +841,9 @@ class SettingsPanel(QWidget):
         s.cleanup.strip_hyperlinks = self.chk_strip_links.isChecked()
         s.cleanup.strip_javascript = self.chk_strip_js.isChecked()
         s.cleanup.strip_attachments = self.chk_strip_attach.isChecked()
+        s.cleanup.strip_struct_tree = self.chk_strip_struct_tree.isChecked()
+        s.cleanup.strip_hidden_layers = self.chk_strip_hidden_layers.isChecked()
+        s.cleanup.strip_output_intents = self.chk_strip_output_intents.isChecked()
         return s
 
     def collect_output_settings(self) -> OutputSettings:

@@ -31,9 +31,13 @@ from pdf_compressor.core.engine_acrobat_max import (
 from pdf_compressor.core.estimator import estimate_output_size
 from pdf_compressor.core.models import (
     BinarizeMethod,
+    ColorConversion,
+    CompressionSettings,
     EngineKind,
+    ImageCodec,
     JBIG2Mode,
     JobStatus,
+    MixedPageMode,
     MonoCodec,
     MonoConversionMode,
     OutputSettings,
@@ -897,4 +901,479 @@ def test_estimator_shared_objects_not_multiplied_and_error_handling(tmp_path: Pa
 
     with pytest.raises(CancelledError):
         estimate_output_size(src, settings, token=tok)
+
+
+# ---------------------------------------------------------------------------
+# 9. Phase 1-5 Maximum Compression Suite Tests
+# ---------------------------------------------------------------------------
+
+def _find_any_system_ttf() -> Path | None:
+    candidates = [
+        Path("C:/Windows/Fonts/arial.ttf"),
+        Path("C:/Windows/Fonts/calibri.ttf"),
+        Path("C:/Windows/Fonts/tahoma.ttf"),
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+    ]
+    for c in candidates:
+        if c.is_file():
+            return c
+    return None
+
+
+def test_phase1_vector_embedded_images_font_subsetting_and_ocr_font_zeroing(tmp_path: Path) -> None:
+    # (a) Born-digital vector page with oversized embedded photo in Acrobat-Max must optimize the photo
+    src_vec = tmp_path / "vec_with_photo.pdf"
+    dst_vec = tmp_path / "vec_with_photo_out.pdf"
+    doc = fitz.open()
+    p = doc.new_page(width=595, height=842)
+    p.insert_text((72, 80), "Vector Title Preserved", fontsize=18)
+    p.draw_rect(fitz.Rect(60, 60, 535, 110), color=(0.1, 0.2, 0.6), width=1.5)
+    # Place 1000x800 photo into small 200x160 pt box (~360 DPI -> above 180 DPI threshold)
+    big_photo = _make_color_photo_image(1000, 800)
+    buf = io.BytesIO()
+    big_photo.save(buf, format="PNG", compress_level=1)
+    p.insert_image(fitz.Rect(72, 150, 272, 310), stream=buf.getvalue())
+    doc.save(str(src_vec), deflate=False)
+    doc.close()
+
+    settings = get_builtin_preset("acrobat-max").settings
+    res = compress_acrobat_max(src_vec, dst_vec, settings)
+    assert res.status == JobStatus.DONE
+    assert res.page_classifications[0].kind == PageKind.BORN_DIGITAL
+    assert res.compressed_size < res.original_size * 0.35
+
+    with pikepdf.open(str(dst_vec)) as pdf:
+        im = next(iter(pdf.pages[0].obj["/Resources"]["/XObject"].values()))
+        # Downsampled from 1000 px to ~417 px (150 DPI over 200 pt)
+        assert int(im.stream_dict["/Width"]) < 600
+    with fitz.open(str(dst_vec)) as out_doc:
+        assert "Vector Title Preserved" in out_doc[0].get_text("text")
+
+    # (b) Native font subsetting & zero-byte 3-Tr invisible OCR font stripping
+    ttf = _find_any_system_ttf()
+    if ttf is not None:
+        src_ocr = tmp_path / "ocr_heavy_font.pdf"
+        dst_ocr = tmp_path / "ocr_zeroed_font.pdf"
+        doc2 = fitz.open()
+        pg = doc2.new_page(width=595, height=842)
+        buf_scan = io.BytesIO()
+        _make_text_scan_image(600, 800).save(buf_scan, format="PNG", compress_level=1)
+        pg.insert_image(fitz.Rect(0, 0, 595, 842), stream=buf_scan.getvalue())
+        pg.insert_text(
+            (72, 140),
+            "Searchable Invisible OCR Layer 12345",
+            fontsize=12,
+            fontfile=str(ttf),
+            fontname="F_OCR_TTF",
+            render_mode=3,
+        )
+        # Save without subsetting first so full TTF is embedded
+        doc2.save(str(src_ocr))
+        doc2.close()
+        assert src_ocr.stat().st_size > 200_000
+
+        s_ocr = get_builtin_preset("acrobat-max").settings
+        s_ocr.mono.mono_codec = MonoCodec.CCITT
+        s_ocr.structure.subset_fonts = False  # isolate 3-Tr font zeroing directly
+        s_ocr.structure.optimize_ocr_fonts = True
+        res_ocr = compress_acrobat_max(src_ocr, dst_ocr, s_ocr)
+        assert res_ocr.status == JobStatus.DONE
+        assert res_ocr.compressed_size < 45_000
+
+        with fitz.open(str(dst_ocr)) as check_ocr:
+            extracted_txt = check_ocr[0].get_text("text").replace("\xa0", " ")
+            assert "Searchable Invisible OCR Layer 12345" in extracted_txt
+            assert len(check_ocr[0].get_text("words")) >= 5
+
+
+def test_phase2_indexed_flate_lossless_jpeg_smask_and_offpage_crop(tmp_path: Path) -> None:
+    # (a) UI Screenshot / flat-color chart -> AUTO selects /Indexed Flate with /Predictor 15
+    ui_pdf = tmp_path / "ui_screenshot.pdf"
+    ui_out = tmp_path / "ui_screenshot_out.pdf"
+    ui_img = Image.new("RGB", (600, 450), (245, 247, 250))
+    dr = ImageDraw.Draw(ui_img)
+    dr.rectangle([30, 30, 570, 110], fill=(30, 64, 175))
+    dr.rectangle([30, 140, 280, 410], fill=(22, 163, 74))
+    dr.rectangle([310, 140, 570, 410], fill=(234, 179, 8))
+
+    pdf = pikepdf.new()
+    page = pdf.add_blank_page(page_size=(600, 450))
+    im_obj = pdf.make_indirect(pikepdf.Stream(pdf, ui_img.tobytes()))
+    im_obj["/Type"] = pikepdf.Name("/XObject")
+    im_obj["/Subtype"] = pikepdf.Name("/Image")
+    im_obj["/Width"] = 600
+    im_obj["/Height"] = 450
+    im_obj["/ColorSpace"] = pikepdf.Name("/DeviceRGB")
+    im_obj["/BitsPerComponent"] = 8
+    page.Resources = pikepdf.Dictionary({"/XObject": pikepdf.Dictionary({"/ImUI": im_obj})})
+    page.Contents = pdf.make_stream(b"q 600 0 0 450 0 0 cm /ImUI Do Q")
+    pdf.save(str(ui_pdf), compress_streams=False)
+    pdf.close()
+
+    s_auto = get_builtin_preset("ebook").settings
+    s_auto.engine = EngineKind.PYTHON
+    s_auto.images.enable_downsample = False
+    s_auto.images.codec = ImageCodec.AUTO
+    res_ui = compress_pdf(ui_pdf, ui_out, s_auto)
+    assert res_ui.status == JobStatus.DONE
+    assert res_ui.compressed_size < 12_000
+    with pikepdf.open(str(ui_out)) as p_check:
+        out_im = p_check.pages[0].obj["/Resources"]["/XObject"]["/ImUI"]
+        assert str(out_im.stream_dict["/Filter"]) == "/FlateDecode"
+        cs = out_im.stream_dict["/ColorSpace"]
+        assert isinstance(cs, pikepdf.Array) and str(cs[0]) == "/Indexed"
+        assert int(out_im.stream_dict["/DecodeParms"]["/Predictor"]) == 15
+
+    # (b) Lossless JPEG EXIF / APPn bloat stripping preserves 100% bit-exact pixels
+    jpeg_buf = io.BytesIO()
+    _make_color_photo_image(320, 240).save(jpeg_buf, format="JPEG", quality=88)
+    clean_jpeg = jpeg_buf.getvalue()
+    # Inject 60 KB fake APP1 (EXIF) + COM marker right after SOI (FF D8)
+    app1_payload = b"Exif\x00\x00" + (b"M" * 40_000)
+    app1_seg = b"\xff\xe1" + (len(app1_payload) + 2).to_bytes(2, "big") + app1_payload
+    com_payload = b"C" * 20_000
+    com_seg = b"\xff\xfe" + (len(com_payload) + 2).to_bytes(2, "big") + com_payload
+    bloated_jpeg = clean_jpeg[:2] + app1_seg + com_seg + clean_jpeg[2:]
+
+    jpg_pdf = tmp_path / "bloated_jpeg.pdf"
+    jpg_out = tmp_path / "stripped_jpeg.pdf"
+    p_jpg = pikepdf.new()
+    pg_j = p_jpg.add_blank_page(page_size=(320, 240))
+    j_stream = p_jpg.make_indirect(pikepdf.Stream(p_jpg, b""))
+    j_stream.write(bloated_jpeg, filter=pikepdf.Name("/DCTDecode"))
+    j_stream["/Type"] = pikepdf.Name("/XObject")
+    j_stream["/Subtype"] = pikepdf.Name("/Image")
+    j_stream["/Width"] = 320
+    j_stream["/Height"] = 240
+    j_stream["/ColorSpace"] = pikepdf.Name("/DeviceRGB")
+    j_stream["/BitsPerComponent"] = 8
+    pg_j.Resources = pikepdf.Dictionary({"/XObject": pikepdf.Dictionary({"/ImJ": j_stream})})
+    pg_j.Contents = p_jpg.make_stream(b"q 320 0 0 240 0 0 cm /ImJ Do Q")
+    p_jpg.save(str(jpg_pdf))
+    p_jpg.close()
+
+    s_ll = get_builtin_preset("lossless").settings
+    s_ll.structure.linearize = False
+    res_ll = compress_pdf(jpg_pdf, jpg_out, s_ll)
+    assert res_ll.status == JobStatus.DONE
+    assert (res_ll.original_size - res_ll.compressed_size) >= 55_000
+
+    with pikepdf.open(str(jpg_out)) as p_after:
+        after_raw = p_after.pages[0].obj["/Resources"]["/XObject"]["/ImJ"].read_raw_bytes()
+    arr_orig = np.asarray(Image.open(io.BytesIO(bloated_jpeg)))
+    arr_after = np.asarray(Image.open(io.BytesIO(after_raw)))
+    assert np.array_equal(arr_orig, arr_after)
+
+    # (c) Opaque /SMask deletion + Near-grayscale RGB auto-demotion + Off-page image cropping
+    sm_pdf = tmp_path / "smask_offpage.pdf"
+    sm_out = tmp_path / "smask_offpage_out.pdf"
+    gray_vals = np.linspace(40, 220, 400 * 400, dtype=np.uint8).reshape(400, 400)
+    neutral_rgb = np.stack([gray_vals, gray_vals, gray_vals], axis=-1)
+
+    p_sm = pikepdf.new()
+    pg_s = p_sm.add_blank_page(page_size=(200, 400))
+    opaque_mask = p_sm.make_indirect(pikepdf.Stream(p_sm, bytes([255]) * (400 * 400)))
+    opaque_mask["/Type"] = pikepdf.Name("/XObject")
+    opaque_mask["/Subtype"] = pikepdf.Name("/Image")
+    opaque_mask["/Width"] = 400
+    opaque_mask["/Height"] = 400
+    opaque_mask["/ColorSpace"] = pikepdf.Name("/DeviceGray")
+    opaque_mask["/BitsPerComponent"] = 8
+
+    im_neutral = p_sm.make_indirect(pikepdf.Stream(p_sm, neutral_rgb.tobytes()))
+    im_neutral["/Type"] = pikepdf.Name("/XObject")
+    im_neutral["/Subtype"] = pikepdf.Name("/Image")
+    im_neutral["/Width"] = 400
+    im_neutral["/Height"] = 400
+    im_neutral["/ColorSpace"] = pikepdf.Name("/DeviceRGB")
+    im_neutral["/BitsPerComponent"] = 8
+    im_neutral["/SMask"] = opaque_mask
+
+    # Separate off-page image: 400pt wide placed at x=-300pt on a 200pt wide page (only 25% visible!)
+    im_off = p_sm.make_indirect(pikepdf.Stream(p_sm, _make_color_photo_image(400, 400).tobytes()))
+    im_off["/Type"] = pikepdf.Name("/XObject")
+    im_off["/Subtype"] = pikepdf.Name("/Image")
+    im_off["/Width"] = 400
+    im_off["/Height"] = 400
+    im_off["/ColorSpace"] = pikepdf.Name("/DeviceRGB")
+    im_off["/BitsPerComponent"] = 8
+
+    pg_s.Resources = pikepdf.Dictionary(
+        {"/XObject": pikepdf.Dictionary({"/ImN": im_neutral, "/ImOff": im_off})}
+    )
+    pg_s.Contents = p_sm.make_stream(
+        b"q 200 0 0 200 0 200 cm /ImN Do Q\nq 400 0 0 200 -300 0 cm /ImOff Do Q"
+    )
+    p_sm.save(str(sm_pdf), compress_streams=False)
+    p_sm.close()
+
+    s_py = get_builtin_preset("ebook").settings
+    s_py.engine = EngineKind.PYTHON
+    s_py.images.color_conversion = ColorConversion.ORIGINAL
+    res_sm = compress_pdf(sm_pdf, sm_out, s_py)
+    assert res_sm.status == JobStatus.DONE
+    with pikepdf.open(str(sm_out)) as p_chk:
+        xo = p_chk.pages[0].obj["/Resources"]["/XObject"]
+        assert "/SMask" not in xo["/ImN"].stream_dict
+        assert str(xo["/ImN"].stream_dict["/ColorSpace"]) == "/DeviceGray"
+        assert int(xo["/ImOff"].stream_dict["/Width"]) < 140
+
+
+def test_phase3_compound_mixed_scan_mrc_2layer_3layer_and_navigation_preservation(tmp_path: Path) -> None:
+    # Build a 2-page book scan:
+    # Page 0: Pure scanned text
+    # Page 1: Mixed compound scan (top half dense black text + red stamp + bottom-right color photo)
+    # Plus roman/arabic PageLabels and a clickable GoTo /Link annotation from Page 0 -> Page 1!
+    src = tmp_path / "compound_book.pdf"
+    dst_mrc = tmp_path / "compound_book_mrc.pdf"
+    dst_off = tmp_path / "compound_book_photo_off.pdf"
+
+    mixed_img = _make_text_scan_image(900, 1200, dense_lines=22)
+    # Paste vibrant color photo in bottom-right quadrant [420:840, 680:1120]
+    sub_photo = _make_color_photo_image(420, 440)
+    mixed_img.paste(sub_photo, (420, 680))
+    # Add bright red editorial stamp strokes on white margin [80:320, 760:830]
+    dr = ImageDraw.Draw(mixed_img)
+    dr.rectangle([80, 760, 320, 830], outline=(225, 20, 30), width=6)
+    dr.rectangle([100, 785, 300, 805], fill=(225, 20, 30))
+
+    doc = fitz.open()
+    _insert_scanned_page_with_ocr(doc, _make_text_scan_image(900, 1200), ocr_text="Table of Contents Link")
+    _insert_scanned_page_with_ocr(doc, mixed_img, ocr_text="Illustrated Chapter Figure 1")
+    # Insert clickable internal GoTo link on Page 0 jumping to Page 1
+    doc[0].insert_link({"kind": fitz.LINK_GOTO, "from": fitz.Rect(70, 100, 260, 140), "page": 1})
+    doc.set_page_labels(
+        [
+            {"startpage": 0, "prefix": "", "style": "r", "firstpagenum": 1},
+            {"startpage": 1, "prefix": "", "style": "D", "firstpagenum": 1},
+        ]
+    )
+    doc.save(str(src))
+    doc.close()
+
+    cls_list = classify_document(src)
+    assert cls_list[0].kind == PageKind.SCANNED_TEXT
+    assert cls_list[1].kind == PageKind.MIXED_SCAN
+
+    fake_jbig2 = _create_fake_jbig2_script(tmp_path, write_sym=True, fragment_size=96)
+
+    # Run with Hybrid 3-Layer MRC + CCITT (so we can also render & verify real pixel fidelity in PyMuPDF!)
+    s_mrc = get_builtin_preset("acrobat-max").settings
+    s_mrc.mono.mono_codec = MonoCodec.CCITT
+    s_mrc.mono.mixed_mode = MixedPageMode.MRC
+    res_mrc = compress_acrobat_max(src, dst_mrc, s_mrc)
+    assert res_mrc.status == JobStatus.DONE
+    assert res_mrc.page_classifications[1].resolved_mixed_mode == "mrc"
+
+    # Compare against legacy whole-page photo mode (MixedPageMode.OFF)
+    s_off = s_mrc.clone()
+    s_off.mono.mixed_mode = MixedPageMode.OFF
+    res_off = compress_acrobat_max(src, dst_off, s_off)
+    assert res_mrc.compressed_size < res_off.compressed_size
+
+    # Verify visual colors (white paper, red stamp, vibrant photo), OCR, PageLabels, and clickable GoTo link!
+    with fitz.open(str(dst_mrc)) as out_doc:
+        assert out_doc[0].get_label() == "i"
+        assert out_doc[1].get_label() == "1"
+        links = out_doc[0].get_links()
+        assert len(links) == 1 and links[0]["page"] == 1
+        assert "Illustrated Chapter Figure 1" in out_doc[1].get_text("text")
+
+        pix = out_doc[1].get_pixmap(dpi=96, colorspace=fitz.csRGB, alpha=False)
+        arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, 3)
+        ph, pw = arr.shape[:2]
+        # Top-left margin is clean white
+        assert float(np.mean(arr[10:25, 10:25])) > 230.0
+        # Red stamp bar center [x ~ 200/900, y ~ 795/1200] retains strong red color (R >> G, B)
+        sy, sx = int(ph * (795 / 1200)), int(pw * (200 / 900))
+        r_v, g_v, b_v = int(arr[sy, sx, 0]), int(arr[sy, sx, 1]), int(arr[sy, sx, 2])
+        assert r_v > 150 and r_v > g_v + 60 and r_v > b_v + 60
+
+    # Also verify MRC 1-bit mask shares the exact same JBIG2Globals dictionary with Page 0 pure text scan!
+    dst_jb = tmp_path / "compound_book_jbig2.pdf"
+    s_jb = get_builtin_preset("acrobat-max").settings
+    s_jb.mono.mono_codec = MonoCodec.JBIG2
+    s_jb.mono.jbig2_mode = JBIG2Mode.LOSSY_GLOBALS
+    s_jb.mono.mixed_mode = MixedPageMode.MRC
+    res_jb = compress_acrobat_max(src, dst_jb, s_jb, tool_paths=ToolPaths(jbig2enc_path=str(fake_jbig2)))
+    assert res_jb.status == JobStatus.DONE
+    with pikepdf.open(str(dst_jb)) as pdf_jb:
+        im_p0 = next(iter(pdf_jb.pages[0].obj["/Resources"]["/XObject"].values()))
+        g0 = im_p0.stream_dict["/DecodeParms"]["/JBIG2Globals"]
+        # Find the 1-bit JBIG2 ImageMask on Page 1 (either direct XObject or /Mask on /ImMrcFg)
+        p1_xobjs = pdf_jb.pages[1].obj["/Resources"]["/XObject"]
+        jb_masks = []
+        for _, xo in p1_xobjs.items():
+            if isinstance(xo, pikepdf.Stream):
+                if str(xo.stream_dict.get("/Filter", "")) == "/JBIG2Decode":
+                    jb_masks.append(xo)
+                elif "/Mask" in xo.stream_dict and isinstance(xo.stream_dict["/Mask"], pikepdf.Stream):
+                    jb_masks.append(xo.stream_dict["/Mask"])
+        assert len(jb_masks) == 1
+        assert jb_masks[0].stream_dict["/ImageMask"] == True  # noqa: E712
+        g1 = jb_masks[0].stream_dict["/DecodeParms"]["/JBIG2Globals"]
+        assert g0.objgen == g1.objgen
+
+
+def test_phase4_scan_hygiene_margins_smoothing_deskew_and_jbig2_refinement(tmp_path: Path) -> None:
+    from pdf_compressor.core.binarize import (
+        clean_scan_margins,
+        estimate_and_deskew,
+        smooth_binary_strokes,
+    )
+    from pdf_compressor.core.engine_acrobat_max import encode_jbig2_chunk
+
+    # (a) Margin border bar & punch-hole cleanup
+    scan = np.asarray(_make_text_scan_image(600, 800)).copy()
+    scan[:6, :, :] = 10  # dark top scanner bar
+    scan[:, :5, :] = 10  # dark left scanner bar
+    scan[380:410, 10:22, :] = 15  # outer left binder punch hole (separated from x>=70 text by white gutter)
+    cleaned, count = clean_scan_margins(scan)
+    assert count > 4000
+    assert float(np.mean(cleaned[:6, :])) > 220.0
+    assert float(np.mean(cleaned[380:410, 10:22])) > 220.0
+
+    # (b) kFill 1-px spur/pinhole smoothing reduces CCITT G4 bytes without erasing strokes
+    bin_base = binarize_image(_make_text_scan_image(600, 800), auto_despeckle=False).binary
+    # Add artificial 1-px spurs above horizontal bars
+    noisy = bin_base.copy()
+    for y in range(70, 700, 29):
+        for x in range(80, 500, 18):
+            if noisy[y, x] == 0 and y > 2 and np.all(noisy[y - 2 : y, x - 1 : x + 2] == 255):
+                noisy[y - 1, x] = 0
+    smoothed, n_changed = smooth_binary_strokes(noisy)
+    assert n_changed > 0
+    g4_noisy, _ = encode_ccitt_g4_stream(noisy)
+    g4_smooth, _ = encode_ccitt_g4_stream(smoothed)
+    assert len(g4_smooth) <= len(g4_noisy)
+
+    # (c) Projection-profile deskew detects and straightens tilted scan
+    straight = _make_text_scan_image(700, 900, dense_lines=20)
+    tilted = straight.rotate(-2.5, resample=Image.Resampling.BICUBIC, fillcolor=(248, 248, 246))
+    _, est_angle = estimate_and_deskew(tilted)
+    assert 1.7 <= est_angle <= 3.3
+
+    # (d) jbig2enc lossless refinement (-s -r) flag passed when supports_refinement=True
+    rec_args_file = tmp_path / "jb_args.txt"
+    py_rec = tmp_path / "jb_rec.py"
+    py_rec.write_text(
+        f"""import sys
+from pathlib import Path
+args = sys.argv[1:]
+Path({str(rec_args_file)!r}).write_text(" ".join(args), encoding="utf-8")
+base = args[args.index("-b") + 1]
+inputs = [a for a in args if not a.startswith("-") and a != base]
+if "-s" in args:
+    Path(base + ".sym").write_bytes(b"SYM")
+for i, _ in enumerate(inputs):
+    Path(f"{{base}}.{{i:04d}}").write_bytes(b"FRAG")
+""",
+        encoding="utf-8",
+    )
+    if os.name == "nt":
+        exe = tmp_path / "jb_rec.bat"
+        exe.write_text(f'@"{sys.executable}" "{py_rec}" %*\r\n', encoding="utf-8")
+    else:
+        exe = tmp_path / "jb_rec.sh"
+        exe.write_text(f'#!/bin/sh\n"{sys.executable}" "{py_rec}" "$@"\n', encoding="utf-8")
+        exe.chmod(0o755)
+
+    streams, globs = encode_jbig2_chunk(
+        [bin_base, bin_base],
+        str(exe),
+        mode=JBIG2Mode.LOSSLESS,
+        supports_refinement=True,
+    )
+    assert len(streams) == 2 and globs == b"SYM"
+    recorded = rec_args_file.read_text(encoding="utf-8")
+    assert "-s" in recorded and "-r" in recorded
+
+
+def test_phase5_struct_tree_hidden_ocg_vector_precision_and_legacy_json(tmp_path: Path) -> None:
+    src = tmp_path / "bloated_structure.pdf"
+    dst = tmp_path / "clean_structure.pdf"
+
+    pdf = pikepdf.new()
+    page = pdf.add_blank_page(page_size=(595, 842))
+
+    # 1.Hidden OFF Optional Content Group + 1,000 excessive-precision vector line segments
+    ocg_off = pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name.OCG, Name="HiddenDraftLayer"))
+    ocg_on = pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name.OCG, Name="VisibleMainLayer"))
+    pdf.Root["/OCProperties"] = pikepdf.Dictionary(
+        OCGs=pikepdf.Array([ocg_off, ocg_on]),
+        D=pikepdf.Dictionary(ON=pikepdf.Array([ocg_on]), OFF=pikepdf.Array([ocg_off])),
+    )
+    unused_xobj = pdf.make_indirect(pikepdf.Stream(pdf, b"U" * 40_000))
+    unused_xobj["/Type"] = pikepdf.Name.XObject
+    unused_xobj["/Subtype"] = pikepdf.Name.Image
+    unused_xobj["/Width"] = 100
+    unused_xobj["/Height"] = 100
+    unused_xobj["/ColorSpace"] = pikepdf.Name.DeviceGray
+    unused_xobj["/BitsPerComponent"] = 8
+
+    page.Resources = pikepdf.Dictionary(
+        Properties=pikepdf.Dictionary(MC_OFF=ocg_off, MC_ON=ocg_on),
+        XObject=pikepdf.Dictionary(UnusedIm=unused_xobj),
+    )
+
+    lines = ["/OC /MC_OFF BDC", "0 0 0 rg 10 10 500 500 re f", "EMC", "/OC /MC_ON BDC", "50.123456 50.654321 m"]
+    for i in range(600):
+        x = 50.123456 + (i % 40) * 10.987654
+        y = 60.234567 + (i // 40) * 12.876543
+        lines.append(f"{x:.6f} {y:.6f} l")
+    lines.extend(["S", "EMC"])
+    page.Contents = pdf.make_stream("\n".join(lines).encode("ascii"))
+
+    # 2. Bloated /StructTreeRoot accessibility tree
+    elems = pikepdf.Array()
+    for i in range(150):
+        elems.append(
+            pdf.make_indirect(
+                pikepdf.Dictionary(
+                    Type=pikepdf.Name.StructElem,
+                    S=pikepdf.Name.P,
+                    T=f"Paragraph tag payload padding string {i:04d} " + ("T" * 300),
+                )
+            )
+        )
+    pdf.Root["/StructTreeRoot"] = pdf.make_indirect(
+        pikepdf.Dictionary(Type=pikepdf.Name.StructTreeRoot, K=elems)
+    )
+    pdf.Root["/MarkInfo"] = pikepdf.Dictionary(Marked=True)
+    pdf.save(str(src), compress_streams=False)
+    pdf.close()
+
+    bd = analyze_size_breakdown(src, classify_pages=False)
+    assert bd.struct_tree_bytes > 40_000
+    assert "StructTreeRoot" in bd.recommendation
+
+    s = get_builtin_preset("max-standard").settings
+    s.engine = EngineKind.PYTHON
+    res = compress_pdf(src, dst, s)
+    assert res.status == JobStatus.DONE
+    assert res.compressed_size < res.original_size * 0.25
+
+    with pikepdf.open(str(dst)) as out_pdf:
+        assert "/StructTreeRoot" not in out_pdf.Root
+        p_res = out_pdf.pages[0].obj["/Resources"]
+        assert "/UnusedIm" not in p_res.get("/XObject", {})
+        raw_content = out_pdf.pages[0].obj["/Contents"].read_bytes().decode("ascii")
+        assert "/MC_OFF" not in raw_content
+        assert "50.123456" not in raw_content
+        assert "50.12" in raw_content
+
+    # Backward-compatible v1.0 JSON preset deserialization (missing Phase 1-5 keys + extra unknown key)
+    legacy_dict = {
+        "engine": "acrobat_max",
+        "preset_id": "legacy-v1",
+        "images": {"color_dpi": 140, "codec": "jpeg", "obsolete_v0_flag": True},
+        "mono": {"text_dpi": 300, "mono_codec": "ccitt"},
+        "structure": {"subset_fonts": True},
+        "cleanup": {"strip_piece_info": True},
+    }
+    loaded = CompressionSettings.from_dict(legacy_dict)
+    assert loaded.images.color_dpi == 140
+    assert loaded.mono.mixed_mode == MixedPageMode.AUTO
+    assert loaded.structure.optimize_ocr_fonts is True
+
 

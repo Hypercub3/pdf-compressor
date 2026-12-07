@@ -182,8 +182,11 @@ def compress_ghostscript(
         )
         return res
 
-    # If user explicitly chose JPX or Monochrome conversion, Python/Acrobat-Max handles it better than GS pdfwrite
-    if settings.images.codec == ImageCodec.JPX or settings.images.color_conversion == ColorConversion.MONOCHROME:
+    # If user explicitly chose JPX, Indexed Flate, or Monochrome conversion, Python/Acrobat-Max handles it directly
+    if (
+        settings.images.codec in (ImageCodec.JPX, ImageCodec.INDEXED_FLATE)
+        or settings.images.color_conversion == ColorConversion.MONOCHROME
+    ):
         return compress_python(in_path, out_path, settings, password=password, token=token, progress_cb=progress_cb)
 
     total_pages = 1

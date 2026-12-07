@@ -16,6 +16,7 @@ from pdf_compressor.core.models import (
     CompressionSettings,
     JBIG2Mode,
     JobStatus,
+    MixedPageMode,
     MonoCodec,
     MonoConversionMode,
     OutputMode,
@@ -78,14 +79,25 @@ def _build_parser() -> argparse.ArgumentParser:
     p_cmp.add_argument("--darkness-bias", type=float, default=None, help="Darkness/bleed bias (-1.0 to +1.0).")
     p_cmp.add_argument("--despeckle", action=argparse.BooleanOptionalAction, default=None)
     p_cmp.add_argument("--bg-normalize", action=argparse.BooleanOptionalAction, default=None)
+    p_cmp.add_argument("--clean-margins", action=argparse.BooleanOptionalAction, default=None)
+    p_cmp.add_argument("--stroke-smooth", action=argparse.BooleanOptionalAction, default=None)
+    p_cmp.add_argument("--deskew", action=argparse.BooleanOptionalAction, default=None)
     p_cmp.add_argument("--halftone-protection", type=float, default=None, help="Photo protection (0.0-1.0).")
     p_cmp.add_argument("--text-dpi", type=int, default=None, help="Text scan DPI for 1-bit pipeline (default 300).")
     p_cmp.add_argument("--jbig2-mode", choices=["lossless", "safe", "lossy-globals"], default=None)
     p_cmp.add_argument("--jbig2-threshold", type=float, default=None, help="Safe symbol threshold (0.90-0.98).")
     p_cmp.add_argument("--jbig2-chunk-size", type=int, default=None, help="Pages per shared JBIG2Globals dict.")
+    p_cmp.add_argument("--mixed-mode", choices=["auto", "mrc", "cutout", "off"], default=None)
+    p_cmp.add_argument("--mrc-bg-dpi", type=int, default=None, help="Background DPI for Hybrid MRC (default 120).")
     p_cmp.add_argument("--photo-codec", choices=["jpx", "jpeg"], default=None)
     p_cmp.add_argument("--photo-dpi", type=int, default=None, help="Photo page DPI (default 150).")
     p_cmp.add_argument("--photo-quality", type=int, default=None, help="Photo quality 1-100.")
+    p_cmp.add_argument("--ssim-floor", type=float, default=None, help="Optional perceptual SSIM floor (e.g. 0.96).")
+    p_cmp.add_argument("--optimize-ocr-fonts", action=argparse.BooleanOptionalAction, default=None)
+    p_cmp.add_argument("--compact-vectors", action=argparse.BooleanOptionalAction, default=None)
+    p_cmp.add_argument("--strip-struct-tree", action=argparse.BooleanOptionalAction, default=None)
+    p_cmp.add_argument("--strip-hidden-layers", action=argparse.BooleanOptionalAction, default=None)
+    p_cmp.add_argument("--strip-output-intents", action=argparse.BooleanOptionalAction, default=None)
     p_cmp.add_argument("--pdf-version", default=None, help="Target PDF version (e.g. 1.2, 1.3, 1.4, 1.5, 1.7).")
 
     p_cmp.add_argument("--target-size", type=float, default=None, help="Enable Target File-Size mode (MB).")
@@ -130,6 +142,12 @@ def _load_settings_from_args(args: argparse.Namespace) -> CompressionSettings:
         settings.mono.auto_despeckle = bool(args.despeckle)
     if args.bg_normalize is not None:
         settings.mono.background_normalize = bool(args.bg_normalize)
+    if args.clean_margins is not None:
+        settings.mono.clean_margins = bool(args.clean_margins)
+    if args.stroke_smooth is not None:
+        settings.mono.stroke_smooth = bool(args.stroke_smooth)
+    if args.deskew is not None:
+        settings.mono.auto_deskew = bool(args.deskew)
     if args.halftone_protection is not None:
         settings.mono.halftone_protection = float(args.halftone_protection)
     if args.text_dpi is not None:
@@ -146,12 +164,35 @@ def _load_settings_from_args(args: argparse.Namespace) -> CompressionSettings:
     if args.jbig2_chunk_size is not None:
         settings.mono.jbig2_chunk_size = int(args.jbig2_chunk_size)
 
+    if args.mixed_mode is not None:
+        settings.mono.mixed_mode = {
+            "auto": MixedPageMode.AUTO,
+            "mrc": MixedPageMode.MRC,
+            "cutout": MixedPageMode.ROI_CUTOUT,
+            "off": MixedPageMode.OFF,
+        }[args.mixed_mode]
+    if args.mrc_bg_dpi is not None:
+        settings.mono.mrc_bg_dpi = int(args.mrc_bg_dpi)
+
     if args.photo_codec is not None:
         settings.mono.photo_codec = PhotoCodec(args.photo_codec)
     if args.photo_dpi is not None:
         settings.mono.photo_dpi = int(args.photo_dpi)
     if args.photo_quality is not None:
         settings.mono.photo_quality = int(args.photo_quality)
+    if args.ssim_floor is not None:
+        settings.images.ssim_floor = float(args.ssim_floor)
+
+    if args.optimize_ocr_fonts is not None:
+        settings.structure.optimize_ocr_fonts = bool(args.optimize_ocr_fonts)
+    if args.compact_vectors is not None:
+        settings.structure.compact_vector_streams = bool(args.compact_vectors)
+    if args.strip_struct_tree is not None:
+        settings.cleanup.strip_struct_tree = bool(args.strip_struct_tree)
+    if args.strip_hidden_layers is not None:
+        settings.cleanup.strip_hidden_layers = bool(args.strip_hidden_layers)
+    if args.strip_output_intents is not None:
+        settings.cleanup.strip_output_intents = bool(args.strip_output_intents)
 
     if args.pdf_version is not None:
         settings.structure.target_pdf_version = str(args.pdf_version)
@@ -179,6 +220,7 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
             "file_size": bd.file_size,
             "page_count": bd.page_count,
             "object_count": bd.object_count,
+            "struct_tree_bytes": bd.struct_tree_bytes,
             "has_piece_info": bd.has_piece_info,
             "encrypted": bd.encrypted,
             "error": bd.error,

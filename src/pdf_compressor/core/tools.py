@@ -27,6 +27,7 @@ class ToolInfo:
     path: str | None
     version: str = ""
     available: bool = False
+    supports_refinement: bool = False
 
 
 class CancellationToken:
@@ -184,7 +185,15 @@ def find_jbig2enc(configured_path: str = "") -> ToolInfo:
         seen.add(norm)
         if Path(cand).is_file():
             ver = _probe_version([cand, "--version"], allow_nonzero=True) or "detected"
-            return ToolInfo(name="jbig2enc", path=cand, version=ver, available=True)
+            help_txt = _probe_help_text([cand, "--help"])
+            has_refine = ("-r" in help_txt) and ("refine" in help_txt.lower())
+            return ToolInfo(
+                name="jbig2enc",
+                path=cand,
+                version=ver,
+                available=True,
+                supports_refinement=has_refine,
+            )
 
     return ToolInfo(name="jbig2enc", path=None, version="", available=False)
 
@@ -196,6 +205,20 @@ def detect_all_tools(tool_paths: ToolPaths | None = None) -> dict[str, ToolInfo]
         "ghostscript": find_ghostscript(tp.ghostscript_path),
         "jbig2enc": find_jbig2enc(tp.jbig2enc_path),
     }
+
+
+def _probe_help_text(cmd: list[str]) -> str:
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=3.0,
+            creationflags=subprocess_creation_flags(),
+        )
+        return (proc.stdout or "") + "\n" + (proc.stderr or "")
+    except (OSError, subprocess.SubprocessError):
+        return ""
 
 
 def _probe_version(cmd: list[str], *, allow_nonzero: bool = False) -> str | None:

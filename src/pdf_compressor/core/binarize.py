@@ -20,6 +20,9 @@ class BinarizeResult:
     method_used: BinarizeMethod
     background_variance: float
     specks_removed: int = 0
+    margin_pixels_cleaned: int = 0
+    notches_smoothed: int = 0
+    deskew_angle_deg: float = 0.0
 
 
 def to_grayscale(rgb_or_gray: np.ndarray) -> np.ndarray:
@@ -295,6 +298,185 @@ def despeckle_binary(binary: np.ndarray, max_speck_pixels: int = 3) -> tuple[np.
     return out, removed
 
 
+def clean_scan_margins(arr: np.ndarray) -> tuple[np.ndarray, int]:
+    """Remove dark scanner border bars and isolated outer-margin punch holes before thresholding.
+
+    Operates strictly within the outer 2.5% edge bands (for solid scanner lid bars) and outer 4.5%
+    left/right margin gutters (for punch holes separated from body text by a clean white gap).
+    """
+    h, w = arr.shape[:2]
+    if h < 80 or w < 80:
+        return arr, 0
+
+    gray = to_grayscale(arr)
+    paper_val = float(np.percentile(gray, 85))
+    if paper_val < 150.0:
+        return arr, 0
+
+    out = arr.copy()
+    fill_val: Any = (
+        np.percentile(arr.reshape(-1, arr.shape[2]), 85, axis=0).astype(arr.dtype)
+        if arr.ndim == 3
+        else np.uint8(min(255, int(round(paper_val))))
+    )
+    cleaned = 0
+
+    # 1. Outer 2.2% solid dark scanner border lines (top, bottom, left, right)
+    bh = max(2, int(round(h * 0.022)))
+    bw = max(2, int(round(w * 0.022)))
+    dark = gray < (paper_val * 0.52)
+
+    # Top rows
+    for y in range(bh):
+        if float(np.mean(dark[y, :])) >= 0.52:
+            cleaned += int(np.count_nonzero(dark[y, :]))
+            out[y, :] = fill_val
+        else:
+            break
+    # Bottom rows
+    for y in range(h - 1, h - 1 - bh, -1):
+        if float(np.mean(dark[y, :])) >= 0.52:
+            cleaned += int(np.count_nonzero(dark[y, :]))
+            out[y, :] = fill_val
+        else:
+            break
+    # Left cols
+    for x in range(bw):
+        if float(np.mean(dark[:, x])) >= 0.52:
+            cleaned += int(np.count_nonzero(dark[:, x]))
+            out[:, x] = fill_val
+        else:
+            break
+    # Right cols
+    for x in range(w - 1, w - 1 - bw, -1):
+        if float(np.mean(dark[:, x])) >= 0.52:
+            cleaned += int(np.count_nonzero(dark[:, x]))
+            out[:, x] = fill_val
+        else:
+            break
+
+    # 2. Outer left/right binder punch holes: dark blob inside outer 4.5% strip followed by a clean
+    #    vertical white gutter strip [4.5%..6.5%] (so flush-to-edge body text is never touched)
+    pw = max(4, int(round(w * 0.045)))
+    gw = max(3, int(round(w * 0.02)))
+    if pw + gw < w // 4:
+        gray2 = to_grayscale(out)
+        dark2 = gray2 < (paper_val * 0.50)
+        # Check left gutter separation
+        if float(np.mean(dark2[:, pw : pw + gw])) < 0.015:
+            left_dark = int(np.count_nonzero(dark2[:, :pw]))
+            # Punch holes cover a small fraction (<25%) of the margin strip, unlike full sidebars
+            if 0 < left_dark < int(h * pw * 0.25):
+                out[:, :pw][dark2[:, :pw]] = fill_val
+                cleaned += left_dark
+        # Check right gutter separation
+        if float(np.mean(dark2[:, w - pw - gw : w - pw])) < 0.015:
+            right_dark = int(np.count_nonzero(dark2[:, w - pw :]))
+            if 0 < right_dark < int(h * pw * 0.25):
+                out[:, w - pw :][dark2[:, w - pw :]] = fill_val
+                cleaned += right_dark
+
+    return out, cleaned
+
+
+def smooth_binary_strokes(binary: np.ndarray) -> tuple[np.ndarray, int]:
+    """Topology-preserving kFill 1-pixel staircase spur & pinhole smoother.
+
+    Strips single-pixel orthogonal protrusions along otherwise flat horizontal/vertical stroke edges
+    and fills isolated 1-pixel white pinholes inside solid black stems. Never thins 1-px lines,
+    never breaks connectivity, and never deletes punctuation periods/dots.
+    """
+    h, w = binary.shape[:2]
+    if h < 5 or w < 5:
+        return binary, 0
+
+    out = binary.copy()
+    ink = (out == 0).astype(np.uint8)
+    p = np.pad(ink, ((1, 1), (1, 1)), mode="constant", constant_values=0)
+
+    nw, n, ne = p[0:h, 0:w], p[0:h, 1 : w + 1], p[0:h, 2 : w + 2]
+    w_n, c, e_n = p[1 : h + 1, 0:w], p[1 : h + 1, 1 : w + 1], p[1 : h + 1, 2 : w + 2]
+    sw, s, se = p[2 : h + 2, 0:w], p[2 : h + 2, 1 : w + 1], p[2 : h + 2, 2 : w + 2]
+
+    # 1. Fill isolated 1-px white pinholes completely surrounded by 8 black ink pixels
+    pinhole = (c == 0) & ((nw + n + ne + w_n + e_n + sw + s + se) == 8)
+
+    # 2. Remove 1-px orthogonal spurs protruding from a flat >=2-px stroke edge
+    spur_top = (c == 1) & ((nw + n + ne + w_n + e_n) == 0) & (s == 1) & ((sw + se) >= 1)
+    spur_bot = (c == 1) & ((sw + s + se + w_n + e_n) == 0) & (n == 1) & ((nw + ne) >= 1)
+    spur_left = (c == 1) & ((nw + w_n + sw + n + s) == 0) & (e_n == 1) & ((ne + se) >= 1)
+    spur_right = (c == 1) & ((ne + e_n + se + n + s) == 0) & (w_n == 1) & ((nw + sw) >= 1)
+
+    spurs = spur_top | spur_bot | spur_left | spur_right
+    changed = int(np.count_nonzero(pinhole)) + int(np.count_nonzero(spurs))
+    if changed > 0:
+        out[pinhole] = 0
+        out[spurs] = 255
+    return out, changed
+
+
+def estimate_and_deskew(
+    image: Image.Image,
+    max_angle: float = 5.0,
+) -> tuple[Image.Image, float]:
+    """Estimate text-line skew via horizontal projection variance and rotate if confident."""
+    w, h = image.size
+    if w < 120 or h < 120:
+        return image, 0.0
+
+    # Downsample to ~550 px tall for fast (<25 ms) coarse-to-fine angle sweep
+    scale = min(1.0, 550.0 / max(w, h))
+    sw, sh = max(64, int(round(w * scale))), max(64, int(round(h * scale)))
+    small_gray = image.convert("L").resize((sw, sh), resample=Image.Resampling.BILINEAR)
+    g_arr = np.asarray(small_gray, dtype=np.float32)
+    thresh = min(180.0, float(np.percentile(g_arr, 25)) + 25.0)
+    ink_small = Image.fromarray(np.where(g_arr < thresh, 255, 0).astype(np.uint8), mode="L")
+
+    def _score_angle(ang: float) -> float:
+        rot = ink_small.rotate(ang, resample=Image.Resampling.BILINEAR, expand=False, fillcolor=0)
+        r_arr = np.asarray(rot, dtype=np.float32)
+        # Focus on interior 80% to ignore border rotation triangles
+        cy0, cy1 = int(sh * 0.1), int(sh * 0.9)
+        cx0, cx1 = int(sw * 0.1), int(sw * 0.9)
+        row_sums = np.sum(r_arr[cy0:cy1, cx0:cx1], axis=1)
+        return float(np.var(row_sums))
+
+    zero_score = _score_angle(0.0)
+    if zero_score <= 1e-3:
+        return image, 0.0
+
+    coarse_angles = np.arange(-max_angle, max_angle + 0.01, 0.5)
+    best_ang = 0.0
+    best_score = zero_score
+    for ang in coarse_angles:
+        if abs(ang) < 1e-6:
+            continue
+        sc = _score_angle(float(ang))
+        if sc > best_score:
+            best_score = sc
+            best_ang = float(ang)
+
+    for ang in np.arange(best_ang - 0.4, best_ang + 0.41, 0.1):
+        sc = _score_angle(float(ang))
+        if sc > best_score:
+            best_score = sc
+            best_ang = float(ang)
+
+    # Require meaningful skew (>= 0.35 deg) and clear projection sharpness gain (>= 16%)
+    if abs(best_ang) < 0.35 or best_score < zero_score * 1.16:
+        return image, 0.0
+
+    if image.mode == "RGB":
+        arr = np.asarray(image)
+        fill_tuple = tuple(int(v) for v in np.percentile(arr.reshape(-1, 3), 85, axis=0))
+        rotated = image.rotate(best_ang, resample=Image.Resampling.BICUBIC, expand=False, fillcolor=fill_tuple)
+    else:
+        gray_img = image.convert("L")
+        fill_g = int(np.percentile(np.asarray(gray_img), 85))
+        rotated = gray_img.rotate(best_ang, resample=Image.Resampling.BICUBIC, expand=False, fillcolor=fill_g)
+    return rotated, round(best_ang, 2)
+
+
 def binarize_image(
     image: Image.Image | np.ndarray,
     method: BinarizeMethod = BinarizeMethod.AUTO,
@@ -302,6 +484,10 @@ def binarize_image(
     darkness_bias: float = 0.0,
     background_normalize: bool = True,
     auto_despeckle: bool = True,
+    *,
+    clean_margins: bool = False,
+    stroke_smooth: bool = False,
+    auto_deskew: bool = False,
 ) -> BinarizeResult:
     """Run the complete pre-binarization cleanup, adaptive/global thresholding, and despeckle pipeline.
 
@@ -312,8 +498,22 @@ def binarize_image(
         darkness_bias: [-1.0..+1.0]. Negative suppresses bleed-through/makes lighter; positive strengthens faint ink.
         background_normalize: Whether to remove aged paper cast & uneven lighting before thresholding.
         auto_despeckle: Whether to strip isolated 1-3 px scanner dust specks after binarization.
+        clean_margins: Whether to remove thin dark scanner edge borders and outer punch holes.
+        stroke_smooth: Whether to apply kFill 1-px staircase spur/pinhole smoothing.
+        auto_deskew: Whether to estimate and correct page skew prior to thresholding.
     """
-    arr = np.asarray(image)
+    deskew_deg = 0.0
+    if auto_deskew:
+        pil_in = image if isinstance(image, Image.Image) else Image.fromarray(image)
+        pil_in, deskew_deg = estimate_and_deskew(pil_in)
+        arr = np.asarray(pil_in)
+    else:
+        arr = np.asarray(image)
+
+    margin_cleaned = 0
+    if clean_margins:
+        arr, margin_cleaned = clean_scan_margins(arr)
+
     if arr.ndim == 3 and background_normalize:
         arr, _ = normalize_background_color(arr)
     gray_raw = to_grayscale(arr)
@@ -355,12 +555,18 @@ def binarize_image(
     specks = 0
     if auto_despeckle:
         binary, specks = despeckle_binary(binary, max_speck_pixels=3)
+    notches = 0
+    if stroke_smooth:
+        binary, notches = smooth_binary_strokes(binary)
 
     return BinarizeResult(
         binary=binary,
         method_used=chosen,
         background_variance=bg_var,
         specks_removed=specks,
+        margin_pixels_cleaned=margin_cleaned,
+        notches_smoothed=notches,
+        deskew_angle_deg=deskew_deg,
     )
 
 

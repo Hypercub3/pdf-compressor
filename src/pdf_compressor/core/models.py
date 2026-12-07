@@ -6,7 +6,7 @@ import copy
 import json
 import os
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -36,6 +36,7 @@ class ImageCodec(str, Enum):
     JPEG = "jpeg"
     JPX = "jpx"
     FLATE = "flate"
+    INDEXED_FLATE = "indexed_flate"
     JBIG2 = "jbig2"
 
 
@@ -88,6 +89,15 @@ class PhotoCodec(str, Enum):
     JPEG = "jpeg"
 
 
+class MixedPageMode(str, Enum):
+    """How compound scanned pages (text + color/photo regions) are decomposed."""
+
+    AUTO = "auto"
+    MRC = "mrc"
+    ROI_CUTOUT = "roi_cutout"
+    OFF = "off"
+
+
 class FormHandling(str, Enum):
     """How PDF AcroForm fields are handled."""
 
@@ -116,6 +126,7 @@ class PageKind(str, Enum):
 
     BORN_DIGITAL = "born_digital"
     SCANNED_TEXT = "scanned_text"
+    MIXED_SCAN = "mixed_scan"
     COLOR_PHOTO = "color_photo"
     GRAYSCALE_PHOTO = "grayscale_photo"
 
@@ -126,6 +137,7 @@ class PageOverride(str, Enum):
     AUTO = "auto"
     FORCE_1BIT = "force_1bit"
     FORCE_1BIT_CCITT = "force_1bit_ccitt"
+    FORCE_MRC = "force_mrc"
     FORCE_GRAYSCALE = "force_grayscale"
     FORCE_COLOR = "force_color"
 
@@ -157,11 +169,16 @@ class ImageSettings:
     codec: ImageCodec = ImageCodec.AUTO
     quality: int = 75  # 1-100
     color_conversion: ColorConversion = ColorConversion.ORIGINAL
+    auto_grayscale_neutral: bool = True
+    optimize_smask: bool = True
+    crop_clipped_images: bool = True
+    lossless_jpeg_optimize: bool = True
+    ssim_floor: float = 0.0  # 0.0 = off; e.g. 0.96 = perceptual SSIM auto-quality guardrail
 
 
 @dataclass
 class MonoBinarizationSettings:
-    """1-bit monochrome binarization, JBIG2, and photo routing controls."""
+    """1-bit monochrome binarization, JBIG2, MRC, and photo routing controls."""
 
     mode: MonoConversionMode = MonoConversionMode.AUTO
     text_dpi: int = 300
@@ -170,11 +187,18 @@ class MonoBinarizationSettings:
     darkness_bias: float = 0.0  # -1.0 (lighter / suppress bleed-through) to +1.0 (darker ink)
     background_normalize: bool = True
     auto_despeckle: bool = True
+    clean_margins: bool = True
+    stroke_smooth: bool = True
+    auto_deskew: bool = False
+    direct_1bit_repack: bool = True
     halftone_protection: float = 0.55  # 0.0 (aggressive 1-bit) to 1.0 (strict photo protection)
     mono_codec: MonoCodec = MonoCodec.AUTO
     jbig2_mode: JBIG2Mode = JBIG2Mode.SAFE_SYMBOL
     jbig2_threshold: float = 0.92  # 0.90-0.98 for SAFE_SYMBOL
     jbig2_chunk_size: int = 75  # pages per shared JBIG2Globals dictionary
+    mixed_mode: MixedPageMode = MixedPageMode.AUTO
+    mrc_bg_dpi: int = 120
+    mrc_fg_dpi: int = 100
     photo_dpi: int = 150
     photo_codec: PhotoCodec = PhotoCodec.JPX
     photo_quality: int = 70  # 1-100 (mapped to OpenJPEG dB or JPEG Q)
@@ -185,7 +209,11 @@ class StructureSettings:
     """PDF internal structure and font optimization settings."""
 
     subset_fonts: bool = True
+    optimize_ocr_fonts: bool = True
     compress_streams: bool = True
+    use_zopfli: bool = True
+    compact_vector_streams: bool = False
+    prune_page_resources: bool = True
     object_streams: bool = True
     deduplicate_xobjects: bool = True
     strip_piece_info: bool = True
@@ -207,6 +235,9 @@ class CleanupSettings:
     strip_hyperlinks: bool = False
     strip_javascript: bool = False
     strip_attachments: bool = False
+    strip_struct_tree: bool = False
+    strip_hidden_layers: bool = False
+    strip_output_intents: bool = False
 
 
 @dataclass
@@ -271,8 +302,13 @@ class CompressionSettings:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> CompressionSettings:
-        """Deserialize settings from a JSON-compatible dictionary."""
-        img_d = dict(data.get("images", {}))
+        """Deserialize settings from a JSON-compatible dictionary (ignoring unknown legacy keys)."""
+
+        def _filter_fields(d: dict[str, Any], dc_type: type) -> dict[str, Any]:
+            valid = {f.name for f in fields(dc_type)}
+            return {k: v for k, v in d.items() if k in valid}
+
+        img_d = _filter_fields(dict(data.get("images", {})), ImageSettings)
         if "downsample_filter" in img_d:
             img_d["downsample_filter"] = DownsampleFilter(img_d["downsample_filter"])
         if "codec" in img_d:
@@ -280,7 +316,7 @@ class CompressionSettings:
         if "color_conversion" in img_d:
             img_d["color_conversion"] = ColorConversion(img_d["color_conversion"])
 
-        mono_d = dict(data.get("mono", {}))
+        mono_d = _filter_fields(dict(data.get("mono", {})), MonoBinarizationSettings)
         if "mode" in mono_d:
             mono_d["mode"] = MonoConversionMode(mono_d["mode"])
         if "binarize_method" in mono_d:
@@ -289,16 +325,18 @@ class CompressionSettings:
             mono_d["mono_codec"] = MonoCodec(mono_d["mono_codec"])
         if "jbig2_mode" in mono_d:
             mono_d["jbig2_mode"] = JBIG2Mode(mono_d["jbig2_mode"])
+        if "mixed_mode" in mono_d:
+            mono_d["mixed_mode"] = MixedPageMode(mono_d["mixed_mode"])
         if "photo_codec" in mono_d:
             mono_d["photo_codec"] = PhotoCodec(mono_d["photo_codec"])
 
-        struct_d = dict(data.get("structure", {}))
+        struct_d = _filter_fields(dict(data.get("structure", {})), StructureSettings)
 
-        clean_d = dict(data.get("cleanup", {}))
+        clean_d = _filter_fields(dict(data.get("cleanup", {})), CleanupSettings)
         if "form_handling" in clean_d:
             clean_d["form_handling"] = FormHandling(clean_d["form_handling"])
 
-        target_d = dict(data.get("target_size", {}))
+        target_d = _filter_fields(dict(data.get("target_size", {})), TargetSizeSettings)
 
         overrides_raw = data.get("page_overrides", {})
         overrides: dict[int, PageOverride] = {}
@@ -366,18 +404,22 @@ class PageClassification:
     background_variance: float = 0.0
     color_ratio: float = 0.0
     halftone_score: float = 0.0
+    text_tile_ratio: float = 0.0
+    photo_tile_ratio: float = 0.0
     is_scanned: bool = False
     has_ocr_text: bool = False
     is_sparse_line_art: bool = False
     image_count: int = 0
     reason: str = ""
     applied_override: PageOverride = PageOverride.AUTO
-    resolved_1bit_codec: str = ""  # "jbig2" or "ccitt" when routed to 1-bit
+    resolved_1bit_codec: str = ""  # "jbig2" or "ccitt" when routed to 1-bit / MRC mask
+    resolved_mixed_mode: str = ""  # "mrc" or "roi_cutout" when routed to hybrid mixed
 
     def badge_label(
         self,
         photo_codec: PhotoCodec = PhotoCodec.JPX,
         mono_codec: MonoCodec = MonoCodec.AUTO,
+        mixed_mode: MixedPageMode = MixedPageMode.AUTO,
     ) -> str:
         """Human-readable classification badge for UI display."""
         if self.applied_override == PageOverride.FORCE_1BIT_CCITT:
@@ -385,6 +427,8 @@ class PageClassification:
         if self.applied_override == PageOverride.FORCE_1BIT:
             c = "CCITT G4" if self.resolved_1bit_codec == "ccitt" or mono_codec == MonoCodec.CCITT else "JBIG2"
             return f"Override -> 1-Bit {c}"
+        if self.applied_override == PageOverride.FORCE_MRC:
+            return "Override -> Hybrid MRC"
         if self.applied_override == PageOverride.FORCE_GRAYSCALE:
             codec_lbl = "JPX" if photo_codec == PhotoCodec.JPX else "JPEG"
             return f"Override -> Gray {codec_lbl}"
@@ -394,6 +438,13 @@ class PageClassification:
 
         if self.kind == PageKind.BORN_DIGITAL:
             return "Vector"
+        if self.kind == PageKind.MIXED_SCAN:
+            codec_lbl = "JPX" if photo_codec == PhotoCodec.JPX else "JPEG"
+            if mixed_mode == MixedPageMode.OFF:
+                return f"Mixed -> Photo {codec_lbl}"
+            if self.resolved_mixed_mode == "roi_cutout" or mixed_mode == MixedPageMode.ROI_CUTOUT:
+                return "Mixed -> 1-Bit + Photo ROI"
+            return "Mixed -> Hybrid MRC"
         if self.kind == PageKind.SCANNED_TEXT:
             if self.resolved_1bit_codec == "ccitt" or mono_codec == MonoCodec.CCITT:
                 prefix = "Line Art" if self.is_sparse_line_art else "Text"
@@ -430,6 +481,7 @@ class SizeBreakdown:
     page_count: int
     categories: dict[str, int] = field(default_factory=dict)
     object_count: int = 0
+    struct_tree_bytes: int = 0
     has_piece_info: bool = False
     encrypted: bool = False
     error: str = ""
@@ -573,6 +625,7 @@ def build_builtin_presets() -> list[Preset]:
                 mono=MonoBinarizationSettings(mode=MonoConversionMode.OFF),
                 structure=StructureSettings(
                     subset_fonts=False,
+                    optimize_ocr_fonts=False,
                     compress_streams=True,
                     object_streams=True,
                     deduplicate_xobjects=True,
@@ -698,6 +751,7 @@ def build_builtin_presets() -> list[Preset]:
                     strip_metadata=True,
                     strip_piece_info=True,
                     strip_thumbnails=True,
+                    strip_output_intents=True,
                 ),
             ),
         ),
@@ -725,18 +779,23 @@ def build_builtin_presets() -> list[Preset]:
                 mono=MonoBinarizationSettings(mode=MonoConversionMode.OFF),
                 structure=StructureSettings(
                     subset_fonts=True,
+                    optimize_ocr_fonts=True,
                     compress_streams=True,
+                    compact_vector_streams=True,
                     object_streams=True,
                     deduplicate_xobjects=True,
                     strip_piece_info=True,
                     remove_unused_objects=True,
-                    linearize=True,
+                    linearize=False,
                 ),
                 cleanup=CleanupSettings(
                     strip_metadata=True,
                     strip_piece_info=True,
                     strip_thumbnails=True,
                     strip_annotations=True,
+                    strip_struct_tree=True,
+                    strip_hidden_layers=True,
+                    strip_output_intents=True,
                 ),
             ),
         ),
@@ -744,9 +803,9 @@ def build_builtin_presets() -> list[Preset]:
             id="acrobat-max",
             name="Acrobat-Style Maximum Compression",
             description=(
-                "Hybrid scan & mixed-document pipeline: keeps vector pages crisp, converts scanned "
-                "text pages to 300 DPI 1-bit JBIG2 (with CCITT G4 fallback), encodes photo pages as "
-                "150 DPI JPEG 2000, preserves OCR & bookmarks, and strips /PieceInfo bloat."
+                "Hybrid scan & mixed-document pipeline: keeps vector pages crisp while optimizing embedded "
+                "graphics, decomposes mixed text+color pages with Hybrid MRC, converts text scans to 300 DPI "
+                "1-bit JBIG2/CCITT, encodes photos as 150 DPI JPEG 2000, zeros invisible OCR fonts, and strips bloat."
             ),
             builtin=True,
             settings=CompressionSettings(
@@ -761,7 +820,7 @@ def build_builtin_presets() -> list[Preset]:
                     mono_dpi=300,
                     mono_threshold_dpi=350,
                     downsample_filter=DownsampleFilter.BICUBIC,
-                    codec=ImageCodec.JPX,
+                    codec=ImageCodec.AUTO,
                     quality=70,
                     color_conversion=ColorConversion.ORIGINAL,
                 ),
@@ -773,27 +832,37 @@ def build_builtin_presets() -> list[Preset]:
                     darkness_bias=0.0,
                     background_normalize=True,
                     auto_despeckle=True,
+                    clean_margins=True,
+                    stroke_smooth=True,
+                    auto_deskew=False,
+                    direct_1bit_repack=True,
                     halftone_protection=0.55,
                     jbig2_mode=JBIG2Mode.SAFE_SYMBOL,
                     jbig2_threshold=0.92,
                     jbig2_chunk_size=75,
+                    mixed_mode=MixedPageMode.AUTO,
+                    mrc_bg_dpi=120,
+                    mrc_fg_dpi=100,
                     photo_dpi=150,
                     photo_codec=PhotoCodec.JPX,
                     photo_quality=70,
                 ),
                 structure=StructureSettings(
                     subset_fonts=True,
+                    optimize_ocr_fonts=True,
                     compress_streams=True,
+                    compact_vector_streams=True,
                     object_streams=True,
                     deduplicate_xobjects=True,
                     strip_piece_info=True,
                     remove_unused_objects=True,
-                    linearize=True,
+                    linearize=False,
                 ),
                 cleanup=CleanupSettings(
                     strip_metadata=False,
                     strip_piece_info=True,
                     strip_thumbnails=True,
+                    strip_output_intents=True,
                 ),
             ),
         ),

@@ -5,15 +5,17 @@ A production-quality Windows desktop PDF Compressor built with **Python 3.11+**,
 ## Key Features
 
 - **Hybrid Compression Engine (`core/`)**:
-  - **Lossless Optimize**: PDF 1.5+ object streams, Flate stream recompression, duplicate image/font XObject deduplication, `/PieceInfo` & orphan cleanup with zero visual loss.
+  - **Lossless Optimize**: PDF 1.5+ object streams, Level-9 / Zopfli Flate stream recompression, lossless JPEG EXIF/APPn/thumbnail stripping, opaque `/SMask` elimination, duplicate image/font/ICC XObject deduplication, unreferenced `/Resources` pruning, and `/PieceInfo` & orphan cleanup with zero visual loss.
   - **Built-in Presets**: *Lossless Optimize*, *Print / Prepress*, *Ebook / Balanced*, *Web / Screen*, *Maximum Compression (Standard)*, and *Acrobat-Style Maximum Compression* — plus custom JSON preset save/duplicate/import/export.
   - **Acrobat-Style Maximum Compression**:
-    - Intelligent automatic page classification (Born-Digital Vector vs. Scanned Text vs. Grayscale/Color Photo) with aged/yellowed paper normalization and configurable **Halftone & Photo Protection**.
-    - Vectorized `numpy` 1-bit binarization: Background Normalization/De-yellowing, auto Sauvola (integral-image local adaptive) vs. Otsu global thresholding, Fixed Threshold, Darkness/Bleed-Through Bias, and isolated-speck Auto-Despeckle.
-    - First-class **1-Bit Codec** selector: **Auto (Smart 1-Bit)**, **JBIG2** (`Lossless`, `Safe High-Threshold Symbol`, `Lossy Symbol + Multi-Page JBIG2Globals`), and **CCITT Group 4 Only** (`/CCITTFaxDecode`, `K=-1`, 100% lossless, universal PDF 1.2+ compatibility).
-    - Photo pages encoded at configurable DPI (default 150 DPI) with **JPEG 2000 (`/JPXDecode`)** or **JPEG (`/DCTDecode`)**.
-    - Preserves invisible OCR text layers (`Tr 3`), bookmarks/outlines, page labels, and internal links via in-place XObject replacement.
-  - **Target File-Size Mode**: Lossless pre-pass + monotonic binary search with live pass telemetry and configurable DPI/quality floor.
+    - Intelligent automatic page classification (Born-Digital Vector vs. Scanned Text vs. **Compound Mixed Text+Color Scan** vs. Grayscale/Color Photo) with aged/yellowed paper normalization and configurable **Halftone & Photo Protection**.
+    - **Hybrid 2/3-Layer MRC & ROI Photo Cutouts (`core/mrc.py`)**: Decomposes compound mixed pages into razor-sharp 300 DPI 1-bit text/stamp masks (sharing `JBIG2Globals` dictionaries with pure text pages) over a 120 DPI text-inpainted JPX/JPEG background, or tight-cropped 150 DPI photo overlays.
+    - **Content-Aware Vector-Page Image Pipeline (`core/image_codecs.py`)**: Optimizes embedded graphics on born-digital pages via per-XObject byte shootouts (`4/8-bit /Indexed` PNG-Predictor-15 Flate for UI/screenshots/diagrams vs. Progressive JPEG vs. JPEG 2000), near-grayscale auto-demotion, `/SMask` cleanup, accurate `ImageCms` CMYK->sRGB, off-page pixel cropping, and optional perceptual SSIM floors.
+    - **Scan Hygiene & Native Font Optimization (`core/binarize.py`, `core/fonts.py`)**: Scanner border-bar & binder punch-hole removal, topology-preserving kFill 1-px stroke notch smoothing, OCR-safe projection-profile deskew, direct 1-bit repacking, native `PyMuPDF` font subsetting, and **zero-byte invisible `3 Tr` OCR font substitution**.
+    - **First-class 1-Bit Codec selector**: **Auto (Smart 1-Bit)**, **JBIG2** (`Lossless` with `-s -r` symbol refinement when supported, `Safe High-Threshold Symbol`, `Lossy Symbol + Multi-Page JBIG2Globals`), and **CCITT Group 4 Only** (`/CCITTFaxDecode`, `K=-1`, 100% lossless, universal PDF 1.2+ compatibility).
+    - **Structural Compaction**: Optional `/StructTreeRoot` accessibility-tree stripping, hidden `OFF` Optional Content layer pruning, `/OutputIntents` ICC stripping, and `0.01 pt` vector coordinate precision compaction.
+    - Preserves invisible OCR text layers (`Tr 3`), bookmarks/outlines, roman/arabic page labels, and clickable TOC/index links via in-place XObject & content-stream composition.
+  - **Target File-Size Mode**: Lossless pre-pass + asset-cached monotonic binary search with live pass telemetry and configurable DPI/quality floor.
   - **Safety Guarantees**: Never rasterizes born-digital vector pages unless explicitly forced; atomic temp-file writes; anti-inflation *"Keep original if compressed is larger"* protection; clean subprocess termination on cancel.
 - **Desktop GUI (`ui/`)**:
   - Light & Dark themes, HiDPI scaling, drag-and-drop files/folders, parallel batch queue with Pause/Resume/Cancel, and interactive encrypted-PDF password prompts.

@@ -168,7 +168,11 @@ def compress_pdf(
             # AUTO: prefer pure-Python for lossless/Flate/JPX, Ghostscript for lossy JPEG + font subsetting
             is_lossless = (not settings.images.enable_downsample) and settings.images.codec == ImageCodec.FLATE
             gs_avail = find_ghostscript(tool_paths.ghostscript_path if tool_paths else "").available
-            if not is_lossless and gs_avail and settings.images.codec != ImageCodec.JPX:
+            if (
+                not is_lossless
+                and gs_avail
+                and settings.images.codec not in (ImageCodec.JPX, ImageCodec.INDEXED_FLATE)
+            ):
                 res = compress_ghostscript(
                     in_path,
                     stage_tmp,

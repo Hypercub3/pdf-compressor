@@ -38,9 +38,9 @@ def _estimate_object_bytes(obj: pikepdf.Object) -> int:
     try:
         if isinstance(obj, pikepdf.Stream):
             raw = obj.read_raw_bytes()
-            dict_est = len(bytes(obj.stream_dict.unparse())) if hasattr(obj, "stream_dict") else 48
+            dict_est = len(bytes(obj.stream_dict.unparse(resolved=True))) if hasattr(obj, "stream_dict") else 48
             return len(raw) + dict_est + 24
-        return len(bytes(obj.unparse())) + 16
+        return len(bytes(obj.unparse(resolved=True))) + 16
     except Exception:
         try:
             return len(str(obj).encode("utf-8", errors="ignore")) + 16
@@ -160,6 +160,7 @@ def analyze_size_breakdown(
 
     visited: set[tuple[int, int]] = set()
     has_piece_info = False
+    struct_tree_bytes = 0
 
     with pdf:
         page_count = len(pdf.pages)
@@ -201,6 +202,12 @@ def analyze_size_breakdown(
             if isinstance(resources, pikepdf.Dictionary):
                 _classify_resources(resources, categories, visited)
 
+        # 5b. Measure /StructTreeRoot accessibility tree overhead (after page resources so pages aren't swallowed)
+        if "/StructTreeRoot" in root:
+            before_struct = categories.get("Structure/Other", 0)
+            _collect_subtree(root["/StructTreeRoot"], "Structure/Other", categories, visited)
+            struct_tree_bytes = max(0, categories.get("Structure/Other", 0) - before_struct)
+
         # 6. Sweep every remaining indirect object in the PDF so no byte is missed and none double-counted
         object_count = 0
         for obj in pdf.objects:
@@ -229,7 +236,13 @@ def analyze_size_breakdown(
         except Exception:
             classifications = []
 
-    rec = _build_recommendation(file_size, categories, has_piece_info, classifications)
+    rec = _build_recommendation(
+        file_size,
+        categories,
+        has_piece_info,
+        classifications,
+        struct_tree_bytes=struct_tree_bytes,
+    )
 
     return SizeBreakdown(
         file_path=str(path),
@@ -237,6 +250,7 @@ def analyze_size_breakdown(
         page_count=page_count,
         categories=categories,
         object_count=object_count,
+        struct_tree_bytes=struct_tree_bytes,
         has_piece_info=has_piece_info,
         page_classifications=classifications,
         recommendation=rec,
@@ -309,6 +323,8 @@ def _build_recommendation(
     categories: dict[str, int],
     has_piece_info: bool,
     classifications: list[PageClassification],
+    *,
+    struct_tree_bytes: int = 0,
 ) -> str:
     if file_size <= 0:
         return "Empty PDF file."
@@ -316,8 +332,10 @@ def _build_recommendation(
     img_pct = (categories.get("Images", 0) / total) * 100.0
     piece_pct = (categories.get("Private App Data (/PieceInfo)", 0) / total) * 100.0
     font_pct = (categories.get("Fonts", 0) / total) * 100.0
+    struct_pct = (struct_tree_bytes / total) * 100.0
 
     text_scans = sum(1 for c in classifications if c.kind == PageKind.SCANNED_TEXT)
+    mixed_scans = sum(1 for c in classifications if c.kind == PageKind.MIXED_SCAN)
     photo_pages = sum(
         1 for c in classifications if c.kind in (PageKind.COLOR_PHOTO, PageKind.GRAYSCALE_PHOTO)
     )
@@ -328,9 +346,14 @@ def _build_recommendation(
         hints.append(
             f"Private app data (/PieceInfo) uses {piece_pct:.0f}% of this file — stripping it alone saves significant space."
         )
-    if img_pct >= 60.0 and text_scans > 0:
+    if struct_pct >= 12.0:
         hints.append(
-            f"Images make up {img_pct:.0f}% of this file and {text_scans} page(s) look like text scans — "
+            f"Tagged structure tree (/StructTreeRoot) uses {struct_pct:.0f}% — enabling 'Strip structure tags' in Cleanup will cut substantial overhead."
+        )
+    if img_pct >= 55.0 and (text_scans > 0 or mixed_scans > 0):
+        mixed_note = f" and {mixed_scans} mixed text+graphic page(s) (Hybrid MRC)" if mixed_scans > 0 else ""
+        hints.append(
+            f"Images make up {img_pct:.0f}% of this file ({text_scans} text scan(s){mixed_note}) — "
             "try Acrobat-Style Maximum Compression."
         )
     elif img_pct >= 60.0 and photo_pages > 0:
@@ -387,11 +410,12 @@ def _page_has_invisible_ocr(page: fitz.Page) -> tuple[bool, bool]:
 
 def _measure_page_image_metrics(
     rgb: np.ndarray,
-) -> tuple[float, float, float, float, bool]:
-    """Analyze a rendered page bitmap for aged-paper-robust color, halftone/midtone, bg variance, and line-art sparsity.
+) -> tuple[float, float, float, float, bool, float, float, float]:
+    """Analyze a rendered page bitmap for aged-paper-robust color, halftone/midtone, bg variance, and mixed regions.
 
     Returns:
-        (color_ratio, halftone_score, bg_variance, bimodal_score, is_sparse_line_art)
+        (color_ratio, halftone_score, bg_variance, bimodal_score, is_sparse_line_art,
+         paper_ratio, text_tile_ratio, visual_tile_ratio)
     """
     # Normalize aged/yellowed paper tint BEFORE measuring saturation!
     norm_rgb, _ = normalize_background_color(rgb)
@@ -410,34 +434,31 @@ def _measure_page_image_metrics(
     chromatic = (chroma > 34.0) & (sat > 0.22) & (cmax > 45.0)
     color_ratio = float(np.mean(chromatic))
 
+    # Neutral bright paper ratio (after aged-paper normalization)
+    paper_mask_full = (lum > 205.0) & (~chromatic)
+    paper_ratio = float(np.mean(paper_mask_full))
+
     # Background nonuniformity on raw grayscale
     gray_raw = to_grayscale(rgb)
     bg_var = estimate_background_nonuniformity(gray_raw)
 
     # Compute local mid-tone / continuous-tone photo density on normalized luminance
-    # First smooth out tiny 1-pixel anti-aliasing fringes on text edges by checking 3x3 local variance
-    # and mid-tone area density.
     h, w = lum.shape
-    # Downsample slightly for fast robust region measurement (~250px wide)
     stride = max(1, w // 260)
     small = lum[::stride, ::stride]
+    chrom_small = chromatic[::stride, ::stride]
     sh, sw = small.shape
 
-    # Identify pixels in mid-tone band [65, 205] (excluding dark ink <65 and white paper >205)
     mid_mask = (small >= 65.0) & (small <= 205.0)
+    text_tile_ratio = 0.0
+    visual_tile_ratio = 0.0
 
-    # On text pages, mid-tone pixels only appear on 1px anti-aliased glyph edges (high local gradient).
-    # On continuous-tone grayscale photos/shaded charts, mid-tone pixels form cohesive interiors with
-    # lower edge gradient and high block fill density.
     if sh >= 8 and sw >= 8:
         gx = np.abs(np.diff(small, axis=1, prepend=small[:, :1]))
         gy = np.abs(np.diff(small, axis=0, prepend=small[:1, :]))
         grad = np.maximum(gx, gy)
-        # Smooth continuous-tone midtones: in midtone band and NOT a sharp black-to-white text edge
         smooth_mid = mid_mask & (grad < 28.0)
 
-        # Also detect halftone/dithered photo blocks: 12x12 tiles where mean luminance is mid-gray
-        # [70..200] AND both dark & light pixels are densely interleaved (classic halftone screen)
         tile = max(6, min(14, min(sh, sw) // 20))
         ty = sh // tile
         tx = sw // tile
@@ -446,15 +467,14 @@ def _measure_page_image_metrics(
         if ty > 0 and tx > 0:
             cropped = small[: ty * tile, : tx * tile].reshape(ty, tile, tx, tile)
             sm_crop = smooth_mid[: ty * tile, : tx * tile].reshape(ty, tile, tx, tile)
+            ch_crop = chrom_small[: ty * tile, : tx * tile].reshape(ty, tile, tx, tile)
             tile_smooth_mid = np.mean(sm_crop, axis=(1, 3))
+            tile_chroma_frac = np.mean(ch_crop, axis=(1, 3))
             tile_mean = np.mean(cropped, axis=(1, 3))
             tile_std = np.std(cropped, axis=(1, 3))
-            # A tile looks like continuous-tone photo or halftone if:
-            # 1) >= 45% smooth mid-tones (gradient/photo shading), OR
-            # 2) mid-gray average [75..195] with high variance and dense transitions (halftone screen)
-            tile_dark_frac = np.mean(cropped < 90.0, axis=(1, 3))
-            tile_light_frac = np.mean(cropped > 180.0, axis=(1, 3))
-            # Check high-frequency alternating pattern inside tile (halftone dots vs text lines)
+
+            tile_dark_frac = np.mean(cropped < 110.0, axis=(1, 3))
+            tile_light_frac = np.mean(cropped > 200.0, axis=(1, 3))
             dx = np.abs(np.diff(cropped, axis=3))
             dy = np.abs(np.diff(cropped, axis=1))
             hf_activity = (np.mean(dx > 35.0, axis=(1, 3)) + np.mean(dy > 35.0, axis=(1, 3))) * 0.5
@@ -463,11 +483,25 @@ def _measure_page_image_metrics(
                 (tile_mean >= 75.0)
                 & (tile_mean <= 195.0)
                 & (tile_std >= 25.0)
-                & (tile_dark_frac >= 0.15)
-                & (tile_light_frac >= 0.15)
+                & (np.mean(cropped < 90.0, axis=(1, 3)) >= 0.15)
+                & (np.mean(cropped > 180.0, axis=(1, 3)) >= 0.15)
                 & (hf_activity >= 0.28)
             )
-            photo_tiles = int(np.count_nonzero(is_continuous_tile | is_halftone_tile))
+            is_photo_tile = is_continuous_tile | is_halftone_tile
+            photo_tiles = int(np.count_nonzero(is_photo_tile))
+
+            # Clean bimodal text tile: white paper background, dark crisp strokes, low smooth-midtone, low color
+            is_text_tile = (
+                (tile_light_frac >= 0.48)
+                & (tile_dark_frac >= 0.025)
+                & (tile_dark_frac <= 0.48)
+                & (tile_smooth_mid < 0.24)
+                & (tile_chroma_frac < 0.05)
+                & (~is_photo_tile)
+            )
+            is_visual_tile = is_photo_tile | (tile_chroma_frac >= 0.06)
+            text_tile_ratio = int(np.count_nonzero(is_text_tile)) / float(total_tiles)
+            visual_tile_ratio = int(np.count_nonzero(is_visual_tile)) / float(total_tiles)
 
         smooth_mid_ratio = float(np.mean(smooth_mid))
         photo_tile_ratio = photo_tiles / float(total_tiles)
@@ -478,10 +512,6 @@ def _measure_page_image_metrics(
     # Bimodal score: fraction of pixels cleanly in paper (>205) or ink (<80)
     bimodal_score = float(np.mean((small > 205.0) | (small < 80.0)))
 
-    # Detect sparse line-art / schematics vs dense prose text:
-    # Prose text has many short horizontal black<->white glyph transitions per active row,
-    # whereas schematics / line-art have very low ink coverage (<2.0%) or few horizontal
-    # transitions per ink row (long unbroken borders/lines rather than alternating letter strokes).
     ink = small < 140.0
     ink_ratio = float(np.mean(ink))
     is_sparse_line_art = False
@@ -492,12 +522,19 @@ def _measure_page_image_metrics(
         active_rows = np.any(ink, axis=1)
         if np.any(active_rows):
             mean_trans = float(np.mean(row_transitions[active_rows]))
-            # Dense text lines typically have 20-120+ horizontal stroke transitions per active row;
-            # schematics & simple line drawings typically have < 14.
             if mean_trans < 14.0:
                 is_sparse_line_art = True
 
-    return color_ratio, halftone_score, bg_var, bimodal_score, is_sparse_line_art
+    return (
+        color_ratio,
+        halftone_score,
+        bg_var,
+        bimodal_score,
+        is_sparse_line_art,
+        paper_ratio,
+        text_tile_ratio,
+        visual_tile_ratio,
+    )
 
 
 def classify_page(
@@ -560,7 +597,16 @@ def classify_page(
     pix = page.get_pixmap(dpi=cls_dpi, colorspace=fitz.csRGB, alpha=False)
     rgb = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, 3)
 
-    color_ratio, halftone_score, bg_var, bimodal_score, is_sparse_line_art = _measure_page_image_metrics(rgb)
+    (
+        color_ratio,
+        halftone_score,
+        bg_var,
+        bimodal_score,
+        is_sparse_line_art,
+        paper_ratio,
+        text_tile_ratio,
+        visual_tile_ratio,
+    ) = _measure_page_image_metrics(rgb)
 
     # Halftone & photo protection threshold derived from user slider [0.0..1.0]
     # Higher slider = lower threshold = easier to protect photos from 1-bit conversion
@@ -568,7 +614,23 @@ def classify_page(
     photo_threshold = 0.28 - hp * 0.22  # at 0.55 -> ~0.16; at 1.0 -> 0.06; at 0.0 -> 0.28
     color_threshold = 0.045 - hp * 0.025  # at 0.55 -> ~0.031
 
-    if color_ratio >= color_threshold:
+    has_color_or_photo = (color_ratio >= color_threshold) or (halftone_score >= photo_threshold)
+    # Compound mixed scan: significant paper background + distinct bimodal text regions + localized color/photo
+    is_compound_mixed = (
+        has_color_or_photo
+        and paper_ratio >= 0.36
+        and text_tile_ratio >= 0.14
+        and visual_tile_ratio <= 0.72
+    )
+
+    if is_compound_mixed:
+        kind = PageKind.MIXED_SCAN
+        conf = min(0.97, 0.70 + text_tile_ratio * 0.5)
+        reason = (
+            f"Compound mixed text + color/photo scan ({text_tile_ratio * 100:.0f}% text tiles, "
+            f"color {color_ratio * 100:.1f}%, halftone {halftone_score:.2f}) -> Hybrid MRC."
+        )
+    elif color_ratio >= color_threshold:
         kind = PageKind.COLOR_PHOTO
         conf = min(0.99, 0.65 + color_ratio * 2.0)
         reason = f"True color content detected ({color_ratio * 100:.1f}% chromatic pixels after paper-tint normalization)."
@@ -595,6 +657,8 @@ def classify_page(
         background_variance=bg_var,
         color_ratio=color_ratio,
         halftone_score=halftone_score,
+        text_tile_ratio=text_tile_ratio,
+        photo_tile_ratio=visual_tile_ratio,
         is_scanned=True,
         has_ocr_text=has_invisible_ocr,
         is_sparse_line_art=is_sparse_line_art and kind == PageKind.SCANNED_TEXT,

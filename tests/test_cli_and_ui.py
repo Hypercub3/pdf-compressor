@@ -12,9 +12,12 @@ import pytest
 
 from pdf_compressor.cli import main as cli_main
 from pdf_compressor.core.models import (
+    ColorConversion,
     EngineKind,
+    ImageCodec,
     JobItem,
     JobStatus,
+    MixedPageMode,
     MonoCodec,
     PageOverride,
     get_builtin_preset,
@@ -145,3 +148,73 @@ def test_pyside6_gui_startup_and_ccitt_controls(tmp_path: Path) -> None:
     dlg.close()
     win.close()
     app.processEvents()
+
+
+def test_cli_and_gui_new_mrc_indexed_and_cleanup_controls(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    src = tmp_path / "cli_mrc.pdf"
+    dst = tmp_path / "cli_mrc_out.pdf"
+    mixed = _make_text_scan_image(600, 800)
+    mixed.paste(_make_color_photo_image(260, 260), (300, 480))
+    doc = fitz.open()
+    _insert_scanned_page_with_ocr(doc, mixed, ocr_text="CLI Hybrid MRC Check")
+    doc.save(str(src))
+    doc.close()
+
+    rc = cli_main(
+        [
+            "compress",
+            str(src),
+            "-o",
+            str(dst),
+            "--preset",
+            "acrobat-max",
+            "--mono-codec",
+            "ccitt",
+            "--mixed-mode",
+            "mrc",
+            "--mrc-bg-dpi",
+            "110",
+            "--clean-margins",
+            "--stroke-smooth",
+            "--optimize-ocr-fonts",
+            "--compact-vectors",
+            "--strip-struct-tree",
+        ]
+    )
+    assert rc == 0
+    assert dst.is_file()
+
+    rc_an = cli_main(["analyze", str(dst), "--json"])
+    assert rc_an == 0
+    out_txt = capsys.readouterr().out
+    data = json.loads(out_txt[out_txt.find("{") :])
+    assert "struct_tree_bytes" in data
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from pdf_compressor.ui.inspector_dialog import InspectorDialog
+    from pdf_compressor.ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    win = MainWindow()
+    sp = win.settings_panel
+    sp._set_combo_by_data(sp.combo_img_codec, ImageCodec.INDEXED_FLATE)
+    sp._set_combo_by_data(sp.combo_mixed_mode, MixedPageMode.MRC)
+    sp.chk_strip_struct_tree.setChecked(True)
+    sp.chk_opt_ocr_fonts.setChecked(True)
+    collected = sp.collect_settings()
+    assert collected.images.codec == ImageCodec.INDEXED_FLATE
+    assert collected.mono.mixed_mode == MixedPageMode.MRC
+    assert collected.cleanup.strip_struct_tree is True
+    assert collected.structure.optimize_ocr_fonts is True
+
+    job = JobItem(input_path=str(src), page_count=1, original_size=src.stat().st_size)
+    dlg = InspectorDialog(job, collected, sp.collect_tool_paths(), parent=win)
+    override_values = [dlg.combo_override.itemData(i) for i in range(dlg.combo_override.count())]
+    assert PageOverride.FORCE_MRC in override_values
+    if dlg._analyze_worker is not None:
+        dlg._analyze_worker.wait(5000)
+    dlg.close()
+    win.close()
+    app.processEvents()
+

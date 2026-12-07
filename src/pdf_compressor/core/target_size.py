@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from pdf_compressor.core.engine_acrobat_max import compress_acrobat_max
+from pdf_compressor.core.engine_acrobat_max import AcrobatMaxPassCache, compress_acrobat_max
 from pdf_compressor.core.engine_gs import compress_ghostscript
 from pdf_compressor.core.engine_py import compress_python
 from pdf_compressor.core.models import (
@@ -97,10 +97,14 @@ def _make_rung_settings(base: CompressionSettings, dpi: int, quality: int) -> Co
     if s.images.codec == ImageCodec.FLATE:
         s.images.codec = ImageCodec.JPEG
 
-    # Also scale Acrobat-Max photo/text parameters if that engine is selected
+    # Also scale Acrobat-Max photo/MRC/text parameters if that engine is selected
     s.mono.photo_dpi = dpi
     s.mono.photo_quality = quality
+    s.mono.mrc_bg_dpi = max(72, min(150, dpi))
+    s.mono.mrc_fg_dpi = max(60, min(100, int(round(dpi * 0.75))))
     s.mono.text_dpi = max(150, min(300, dpi * 2))
+    # Skip linearization overhead during search passes to save time and hint-table bytes
+    s.structure.linearize = False
     return s
 
 
@@ -112,10 +116,17 @@ def _run_pass(
     password: str,
     token: CancellationToken | None,
     use_gs: bool,
+    acrobat_cache: AcrobatMaxPassCache | None = None,
 ) -> CompressionResult:
     if pass_settings.engine == EngineKind.ACROBAT_MAX:
         return compress_acrobat_max(
-            in_path, tmp_out, pass_settings, tool_paths=tool_paths, password=password, token=token
+            in_path,
+            tmp_out,
+            pass_settings,
+            tool_paths=tool_paths,
+            password=password,
+            token=token,
+            pass_cache=acrobat_cache,
         )
     if pass_settings.engine == EngineKind.GHOSTSCRIPT or (pass_settings.engine == EngineKind.AUTO and use_gs):
         return compress_ghostscript(
@@ -213,6 +224,7 @@ def compress_to_target_size(
 
         tested: set[int] = set()
         pass_num = 1
+        acrobat_cache = AcrobatMaxPassCache() if settings.engine == EngineKind.ACROBAT_MAX else None
 
         while pass_num < max_passes and low <= high:
             if token:
@@ -234,7 +246,16 @@ def compress_to_target_size(
                 progress_cb(frac, f"Pass {pass_num}/{max_passes}: Testing {dpi} DPI @ Q{quality}...")
 
             rung_cfg = _make_rung_settings(settings, dpi, quality)
-            _run_pass(in_path, pass_tmp, rung_cfg, tool_paths, password, token, use_gs)
+            _run_pass(
+                in_path,
+                pass_tmp,
+                rung_cfg,
+                tool_paths,
+                password,
+                token,
+                use_gs,
+                acrobat_cache=acrobat_cache,
+            )
             sz = pass_tmp.stat().st_size
             met = sz <= target_bytes
 
@@ -281,7 +302,16 @@ def compress_to_target_size(
             dpi, quality = ladder[floor_idx]
             pass_tmp = _new_temp(f"p{pass_num}")
             rung_cfg = _make_rung_settings(settings, dpi, quality)
-            _run_pass(in_path, pass_tmp, rung_cfg, tool_paths, password, token, use_gs)
+            _run_pass(
+                in_path,
+                pass_tmp,
+                rung_cfg,
+                tool_paths,
+                password,
+                token,
+                use_gs,
+                acrobat_cache=acrobat_cache,
+            )
             sz = pass_tmp.stat().st_size
             met = sz <= target_bytes
             tel = PassTelemetry(
