@@ -84,6 +84,8 @@ class MainWindow(QMainWindow):
         self.preset_store = PresetStore()
         prefs = self.preset_store.load_preferences()
         self._dark_theme = bool(prefs.get("dark_theme", True))
+        self._inspector_dialog: InspectorDialog | None = None
+        self._syncing_inspector_settings = False
 
         default_workers = max(1, (os.cpu_count() or 2) // 2)
         self.runner = BatchRunner(max_workers=int(prefs.get("workers", default_workers)))
@@ -234,9 +236,7 @@ class MainWindow(QMainWindow):
         self.queue_widget.reveal_requested.connect(self._reveal_in_explorer)
         self.queue_widget.retry_requested.connect(self._retry_job)
         self.queue_widget.remove_requested.connect(self._remove_job)
-        self.queue_widget.selection_changed.connect(
-            lambda jid: self.btn_inspect_sel.setEnabled(bool(jid))
-        )
+        self.queue_widget.selection_changed.connect(self._on_queue_selection_changed)
         left_lay.addWidget(self.queue_widget, stretch=5)
 
         # Overall batch progress bar
@@ -261,9 +261,11 @@ class MainWindow(QMainWindow):
         left_lay.addWidget(self.log_box)
 
         self.settings_panel = SettingsPanel(self.preset_store)
-        self.settings_panel.setMinimumWidth(410)
-        self.settings_panel.setMaximumWidth(520)
+        self.settings_panel.setMinimumWidth(430)
+        self.settings_panel.setMaximumWidth(560)
+        self.settings_panel.settings_changed.connect(self._on_settings_panel_changed)
         self.settings_panel.tools_changed.connect(self._refresh_tool_banner)
+        self.settings_panel.tools_changed.connect(self._on_settings_panel_changed)
 
         splitter.addWidget(left_pane)
         splitter.addWidget(self.settings_panel)
@@ -317,6 +319,7 @@ class MainWindow(QMainWindow):
 
         if added:
             self._append_log(f"Added {added} PDF file(s) to queue.")
+            self._sync_inspector_jobs()
         elif paths:
             self._append_log("No new PDF files found in the selected path(s).")
 
@@ -332,9 +335,11 @@ class MainWindow(QMainWindow):
 
     def _remove_job(self, job_id: str) -> None:
         self.queue_widget.remove_job(job_id)
+        self._sync_inspector_jobs()
 
     def _clear_done(self) -> None:
         self.queue_widget.clear_completed()
+        self._sync_inspector_jobs()
 
     def _clear_all(self) -> None:
         if self.runner.is_running:
@@ -343,6 +348,7 @@ class MainWindow(QMainWindow):
         self.queue_widget.clear_all()
         self.overall_progress.setValue(0)
         self.lbl_overall.setText("Ready")
+        self._sync_inspector_jobs()
 
     # ------------------------------------------------------------------
     # Batch Execution Controls
@@ -419,6 +425,8 @@ class MainWindow(QMainWindow):
         set_tooltip(self.btn_pause, MAIN_TOOLTIPS["pause_batch"])
         self.btn_cancel.setEnabled(running)
         self.spin_workers.setEnabled(not running)
+        if self._inspector_dialog is not None:
+            self._inspector_dialog.set_compress_busy(running)
 
     # ------------------------------------------------------------------
     # Worker Signal Handlers (Main Thread)
@@ -471,6 +479,10 @@ class MainWindow(QMainWindow):
         else:
             self._append_log(f"[{fname}] {res.status.value}: {res.message}")
 
+        # Refresh open Inspector with real compressed output when matching job completes
+        if self._inspector_dialog is not None and self._inspector_dialog.isVisible():
+            self._inspector_dialog.refresh_job_output(job)
+
         # Offer interactive password prompt if encrypted
         if res.status == JobStatus.ERROR and "Password required" in res.message:
             QTimer.singleShot(50, lambda j=job: self._prompt_password_for_job(j))
@@ -499,6 +511,95 @@ class MainWindow(QMainWindow):
     # Per-Row Actions & Inspector
     # ------------------------------------------------------------------
 
+    def _on_queue_selection_changed(self, job_id: str) -> None:
+        self.btn_inspect_sel.setEnabled(bool(job_id))
+        if (
+            job_id
+            and self._inspector_dialog is not None
+            and self._inspector_dialog.isVisible()
+            and self._inspector_dialog.job.id != job_id
+        ):
+            job = self.queue_widget.get_job(job_id)
+            if job is not None:
+                self._inspector_dialog.switch_job(job)
+
+    def _sync_inspector_jobs(self) -> None:
+        if self._inspector_dialog is not None:
+            self._inspector_dialog.set_jobs(self.queue_widget.jobs())
+
+    def _on_settings_panel_changed(self) -> None:
+        if self._syncing_inspector_settings:
+            return
+        if self._inspector_dialog is not None and self._inspector_dialog.isVisible():
+            self._inspector_dialog.sync_settings_from_main(
+                self.settings_panel.collect_settings(),
+                presets=self.settings_panel.presets(),
+                tool_paths=self.settings_panel.collect_tool_paths(),
+            )
+
+    def _on_inspector_settings_edited(self, settings) -> None:
+        self._syncing_inspector_settings = True
+        try:
+            self.settings_panel.apply_external_settings(settings)
+        finally:
+            self._syncing_inspector_settings = False
+
+    def _on_inspector_preset_selected(self, preset_id: str) -> None:
+        self._syncing_inspector_settings = True
+        try:
+            self.settings_panel.select_preset_by_id(preset_id)
+        finally:
+            self._syncing_inspector_settings = False
+
+    def _on_inspector_open_pdf(self, file_path: str) -> None:
+        self._enqueue_paths([file_path])
+        target_norm = os.path.normcase(os.path.abspath(file_path))
+        for j in self.queue_widget.jobs():
+            if os.path.normcase(os.path.abspath(j.input_path)) == target_norm:
+                if self._inspector_dialog is not None:
+                    self._inspector_dialog.set_jobs(self.queue_widget.jobs(), active_job_id=j.id)
+                break
+
+    def _compress_single_job_from_inspector(self, job_id: str) -> None:
+        if self.runner.is_running:
+            QMessageBox.information(self, "Batch Running", "Wait for or cancel the active batch first.")
+            return
+        job = self.queue_widget.get_job(job_id)
+        if job is None:
+            return
+        job.status = JobStatus.QUEUED
+        job.progress = 0.0
+        job.status_detail = "Queued from Inspector"
+        job.result = None
+        self.queue_widget.update_job(job)
+
+        settings = self.settings_panel.collect_settings()
+        out_settings = self.settings_panel.collect_output_settings()
+        tool_paths = self.settings_panel.collect_tool_paths()
+        self._save_preferences()
+        self._set_running_ui(True)
+        self.overall_progress.setValue(0)
+        self.lbl_overall.setText(f"Compressing {Path(job.input_path).name}...")
+        self._append_log(
+            f"Compressing single file from Inspector: {Path(job.input_path).name} "
+            f"(preset='{settings.preset_id}')..."
+        )
+        self.runner.run_batch(
+            jobs=[job],
+            settings=settings,
+            output_settings=out_settings,
+            tool_paths=tool_paths,
+            max_workers=1,
+            on_status=lambda jid, st, msg: self.sig_job_status.emit(jid, st, msg),
+            on_progress=lambda jid, frac, msg: self.sig_job_progress.emit(jid, frac, msg),
+            on_telemetry=lambda jid, tel: self.sig_job_telemetry.emit(jid, tel),
+            on_finished=lambda jid, res: self.sig_job_finished.emit(jid, res),
+            on_batch_done=lambda: self.sig_batch_done.emit(),
+        )
+
+    def _on_inspector_closed(self) -> None:
+        self._inspector_dialog = None
+
     def _inspect_selected(self) -> None:
         jid = self.queue_widget.selected_job_id()
         if jid:
@@ -508,14 +609,39 @@ class MainWindow(QMainWindow):
         job = self.queue_widget.get_job(job_id)
         if not job:
             return
+        if self._inspector_dialog is not None:
+            self._inspector_dialog.set_jobs(self.queue_widget.jobs())
+            self._inspector_dialog.switch_job(job)
+            self._inspector_dialog.sync_settings_from_main(
+                self.settings_panel.collect_settings(),
+                presets=self.settings_panel.presets(),
+                tool_paths=self.settings_panel.collect_tool_paths(),
+            )
+            self._inspector_dialog.set_compress_busy(self.runner.is_running)
+            self._inspector_dialog.show()
+            self._inspector_dialog.raise_()
+            self._inspector_dialog.activateWindow()
+            return
+
         dlg = InspectorDialog(
             job=job,
             settings=self.settings_panel.collect_settings(),
             tool_paths=self.settings_panel.collect_tool_paths(),
             parent=self,
+            jobs=self.queue_widget.jobs(),
+            presets=self.settings_panel.presets(),
         )
+        dlg.setWindowFlag(Qt.WindowType.Window, True)
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         dlg.overrides_updated.connect(self._on_overrides_updated)
-        dlg.exec()
+        dlg.settings_edited.connect(self._on_inspector_settings_edited)
+        dlg.preset_selected.connect(self._on_inspector_preset_selected)
+        dlg.open_pdf_requested.connect(self._on_inspector_open_pdf)
+        dlg.compress_job_requested.connect(self._compress_single_job_from_inspector)
+        dlg.destroyed.connect(self._on_inspector_closed)
+        dlg.set_compress_busy(self.runner.is_running)
+        self._inspector_dialog = dlg
+        dlg.show()
 
     def _on_overrides_updated(self, job_id: str, overrides: dict) -> None:
         job = self.queue_widget.get_job(job_id)
@@ -611,6 +737,11 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self._save_preferences()
+        if self._inspector_dialog is not None:
+            try:
+                self._inspector_dialog.close()
+            except Exception:
+                pass
         if self.runner.is_running:
             self.runner.cancel_all()
         super().closeEvent(event)

@@ -46,6 +46,7 @@ from pdf_compressor.core.models import (
     PhotoCodec,
     PresetStore,
     ToolPaths,
+    build_builtin_presets,
     get_builtin_preset,
     resolve_default_config_dir,
 )
@@ -1197,9 +1198,24 @@ def test_phase2_indexed_flate_lossless_jpeg_smask_and_offpage_crop(tmp_path: Pat
     p_sm.save(str(sm_pdf), compress_streams=False)
     p_sm.close()
 
+    assert CompressionSettings().images.auto_grayscale_neutral is False
+    for preset in build_builtin_presets():
+        assert preset.settings.images.auto_grayscale_neutral is False, preset.id
+
+    s_py_default = get_builtin_preset("ebook").settings
+    s_py_default.engine = EngineKind.PYTHON
+    s_py_default.images.color_conversion = ColorConversion.ORIGINAL
+    sm_out_default = tmp_path / "smask_offpage_default_out.pdf"
+    res_sm_def = compress_pdf(sm_pdf, sm_out_default, s_py_default)
+    assert res_sm_def.status == JobStatus.DONE
+    with pikepdf.open(str(sm_out_default)) as p_chk_def:
+        xo_def = p_chk_def.pages[0].obj["/Resources"]["/XObject"]
+        assert str(xo_def["/ImN"].stream_dict["/ColorSpace"]) != "/DeviceGray"
+
     s_py = get_builtin_preset("ebook").settings
     s_py.engine = EngineKind.PYTHON
     s_py.images.color_conversion = ColorConversion.ORIGINAL
+    s_py.images.auto_grayscale_neutral = True
     res_sm = compress_pdf(sm_pdf, sm_out, s_py)
     assert res_sm.status == JobStatus.DONE
     with pikepdf.open(str(sm_out)) as p_chk:

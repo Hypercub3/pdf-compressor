@@ -144,7 +144,7 @@ QTabBar::tab {
     border-bottom: none;
     border-top-left-radius: 6px;
     border-top-right-radius: 6px;
-    padding: 6px 12px;
+    padding: 6px 9px;
     margin-right: 2px;
 }
 QTabBar::tab:selected {
@@ -365,7 +365,7 @@ QTabBar::tab {
     border-bottom: none;
     border-top-left-radius: 6px;
     border-top-right-radius: 6px;
-    padding: 6px 12px;
+    padding: 6px 9px;
     margin-right: 2px;
 }
 QTabBar::tab:selected {

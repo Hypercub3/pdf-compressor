@@ -1,4 +1,4 @@
-"""Before/After Size Breakdown Inspector, Visual Diff (Split Curtain / Side-by-Side), and Per-Page Overrides."""
+"""Before/After Size Breakdown Inspector, Visual Diff (Split Curtain / Side-by-Side / Diff Heatmap), Live Tuning & Per-Page Overrides."""
 
 from __future__ import annotations
 
@@ -6,12 +6,14 @@ import time
 from pathlib import Path
 
 import fitz
-from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QThread, Signal
+import numpy as np
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
     QHelpEvent,
     QImage,
+    QKeyEvent,
     QMouseEvent,
     QPainter,
     QPen,
@@ -19,14 +21,28 @@ from PySide6.QtGui import (
     QWheelEvent,
 )
 from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
     QComboBox,
     QDialog,
+    QDialogButtonBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
     QFrame,
+    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
+    QMessageBox,
     QPushButton,
+    QRadioButton,
+    QScrollArea,
+    QSizePolicy,
+    QSlider,
     QSpinBox,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -40,37 +56,227 @@ from pdf_compressor.core.engine_acrobat_max import compress_single_page_preview
 from pdf_compressor.core.estimator import estimate_output_size
 from pdf_compressor.core.models import (
     BREAKDOWN_CATEGORIES,
+    BinarizeMethod,
+    ColorConversion,
     CompressionSettings,
+    EngineKind,
+    ImageCodec,
     JobItem,
+    MixedPageMode,
+    MonoCodec,
+    MonoConversionMode,
     PageClassification,
+    PageKind,
     PageOverride,
+    PhotoCodec,
+    Preset,
     SizeBreakdown,
     SizeEstimate,
     ToolPaths,
+    build_builtin_presets,
     format_bytes,
 )
 from pdf_compressor.core.tools import CancellationToken, CancelledError
+from pdf_compressor.ui.settings_panel import (
+    _configure_form,
+    _make_combo_compact,
+    _make_slider_row,
+    _wrap_scroll,
+)
 from pdf_compressor.ui.theme import CATEGORY_COLORS
 from pdf_compressor.ui.tooltips import (
+    BINARIZE_METHOD_ITEM_TOOLTIPS,
     BREAKDOWN_HEADER_TOOLTIPS,
+    COLOR_CONV_ITEM_TOOLTIPS,
+    DIFF_GAIN_ITEM_TOOLTIPS,
+    ENGINE_ITEM_TOOLTIPS,
+    ESTIMATE_MODE_ITEM_TOOLTIPS,
+    IMAGE_CODEC_ITEM_TOOLTIPS,
     INSPECTOR_TAB_TOOLTIPS,
     INSPECTOR_TOOLTIPS,
+    MIXED_MODE_ITEM_TOOLTIPS,
+    MONO_CODEC_ITEM_TOOLTIPS,
+    MONO_MODE_ITEM_TOOLTIPS,
     OVERRIDE_ITEM_TOOLTIPS,
+    PAGE_FILTER_ITEM_TOOLTIPS,
+    PHOTO_CODEC_ITEM_TOOLTIPS,
+    RENDER_DPI_ITEM_TOOLTIPS,
+    SETTINGS_TOOLTIPS,
     TOOLTIP_PERSIST_MS,
+    VIEW_MODE_ITEM_TOOLTIPS,
     build_breakdown_category_tooltip,
     build_breakdown_total_tooltip,
     build_page_classification_tooltip,
+    build_preset_tooltip,
     format_tooltip,
     set_combo_item_tooltips,
+    set_row_tooltip,
     set_tooltip,
 )
 
 
-class _AnalyzeWorker(QThread):
-    finished_analysis = Signal(object, object)  # (before_bd, after_bd)
+def parse_page_range_text(text: str, page_count: int) -> list[int]:
+    """Parse 1-based page ranges like '1, 4-12, 84' into sorted 0-based page indices."""
+    indices: set[int] = set()
+    for part in text.replace(";", ",").split(","):
+        token = part.strip()
+        if not token:
+            continue
+        if "-" in token:
+            pieces = token.split("-", 1)
+            try:
+                start = int(pieces[0].strip())
+                end = int(pieces[1].strip())
+            except ValueError:
+                continue
+            if start > end:
+                start, end = end, start
+            for p in range(max(1, start), min(page_count, end) + 1):
+                indices.add(p - 1)
+        else:
+            try:
+                p = int(token)
+            except ValueError:
+                continue
+            if 1 <= p <= page_count:
+                indices.add(p - 1)
+    return sorted(indices)
 
-    def __init__(self, input_path: str, output_path: str, password: str, halftone_prot: float) -> None:
+
+def _qpixmap_to_rgb_array(pm: QPixmap) -> np.ndarray:
+    """Convert a QPixmap into an (H, W, 3) uint8 numpy RGB array."""
+    img = pm.toImage().convertToFormat(QImage.Format.Format_RGB888)
+    w, h = img.width(), img.height()
+    bpl = img.bytesPerLine()
+    buf = bytes(img.constBits())
+    arr = np.frombuffer(buf, dtype=np.uint8).reshape((h, bpl))
+    return arr[:, : w * 3].reshape((h, w, 3)).copy()
+
+
+def _compute_diff_heatmap_and_ssim(
+    before_pm: QPixmap, after_pm: QPixmap, gain: int = 4
+) -> tuple[QPixmap, float]:
+    """Build an amplified pixel-difference heatmap QPixmap and fast luminance SSIM in [0, 1]."""
+    if before_pm.isNull() or after_pm.isNull():
+        return QPixmap(), 1.0
+
+    a_pm = after_pm
+    if a_pm.size() != before_pm.size():
+        a_pm = a_pm.scaled(
+            before_pm.size(),
+            Qt.AspectRatioMode.IgnoreAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+
+    arr_b = _qpixmap_to_rgb_array(before_pm).astype(np.float32)
+    arr_a = _qpixmap_to_rgb_array(a_pm).astype(np.float32)
+
+    # Fast 8x8 block luminance SSIM (downsampled to <= 384 px wide for <3 ms evaluation)
+    lum_b = 0.299 * arr_b[:, :, 0] + 0.587 * arr_b[:, :, 1] + 0.114 * arr_b[:, :, 2]
+    lum_a = 0.299 * arr_a[:, :, 0] + 0.587 * arr_a[:, :, 1] + 0.114 * arr_a[:, :, 2]
+    h, w = lum_b.shape
+    step = max(1, int(max(w, h) // 384))
+    sb = lum_b[::step, ::step].astype(np.float64)
+    sa = lum_a[::step, ::step].astype(np.float64)
+    bh = (sb.shape[0] // 8) * 8
+    bw = (sb.shape[1] // 8) * 8
+    ssim_val = 1.0
+    if bh >= 8 and bw >= 8:
+        xb = sb[:bh, :bw].reshape(bh // 8, 8, bw // 8, 8).transpose(0, 2, 1, 3).reshape(-1, 64)
+        yb = sa[:bh, :bw].reshape(bh // 8, 8, bw // 8, 8).transpose(0, 2, 1, 3).reshape(-1, 64)
+        mu_x = xb.mean(axis=1)
+        mu_y = yb.mean(axis=1)
+        vx = xb.var(axis=1)
+        vy = yb.var(axis=1)
+        cov = ((xb - mu_x[:, None]) * (yb - mu_y[:, None])).mean(axis=1)
+        c1 = (0.01 * 255.0) ** 2
+        c2 = (0.03 * 255.0) ** 2
+        num = (2.0 * mu_x * mu_y + c1) * (2.0 * cov + c2)
+        den = (mu_x**2 + mu_y**2 + c1) * (vx + vy + c2)
+        ssim_val = float(np.clip(np.mean(num / np.maximum(den, 1e-12)), 0.0, 1.0))
+
+    # Amplified channel-max difference heatmap (dark navy -> cyan -> yellow -> red)
+    diff = np.max(np.abs(arr_a - arr_b), axis=2)
+    amp = np.clip((diff * float(max(1, gain))) / 255.0, 0.0, 1.0)
+
+    r = np.zeros_like(amp)
+    g = np.zeros_like(amp)
+    b = np.zeros_like(amp)
+
+    # Blend original luminance subtly in untouched areas so page layout stays recognizable
+    base_lum = (lum_b / 255.0) * 0.22
+    m0 = amp < 0.02
+    r[m0] = base_lum[m0] * 0.85
+    g[m0] = base_lum[m0] * 0.95
+    b[m0] = base_lum[m0] * 1.25 + 0.06
+
+    m1 = (amp >= 0.02) & (amp < 0.35)
+    t1 = (amp[m1] - 0.02) / 0.33
+    r[m1] = 0.05 * (1.0 - t1)
+    g[m1] = 0.35 + 0.60 * t1
+    b[m1] = 0.65 + 0.35 * t1
+
+    m2 = (amp >= 0.35) & (amp < 0.70)
+    t2 = (amp[m2] - 0.35) / 0.35
+    r[m2] = t2
+    g[m2] = 0.95
+    b[m2] = 1.0 - t2
+
+    m3 = amp >= 0.70
+    t3 = (amp[m3] - 0.70) / 0.30
+    r[m3] = 1.0
+    g[m3] = 0.95 * (1.0 - t3)
+    b[m3] = 0.05 * (1.0 - t3)
+
+    rgb = np.stack([r, g, b], axis=-1)
+    rgb_u8 = np.ascontiguousarray(np.clip(rgb * 255.0, 0, 255).astype(np.uint8))
+    qimg = QImage(
+        rgb_u8.data,
+        rgb_u8.shape[1],
+        rgb_u8.shape[0],
+        rgb_u8.shape[1] * 3,
+        QImage.Format.Format_RGB888,
+    ).copy()
+    return QPixmap.fromImage(qimg), ssim_val
+
+
+def _extract_ocr_word_boxes(doc: fitz.Document, page_index: int) -> list[tuple[float, float, float, float]]:
+    """Return normalized [0..1] bounding boxes for selectable/invisible text words on a page."""
+    try:
+        page = doc[page_index]
+        rect = page.rect
+        pw = max(1.0, float(rect.width))
+        ph = max(1.0, float(rect.height))
+        words = page.get_text("words")
+        boxes: list[tuple[float, float, float, float]] = []
+        for w in words[:1500]:
+            x0, y0, x1, y1 = float(w[0]), float(w[1]), float(w[2]), float(w[3])
+            boxes.append(
+                (
+                    (x0 - rect.x0) / pw,
+                    (y0 - rect.y0) / ph,
+                    (x1 - rect.x0) / pw,
+                    (y1 - rect.y0) / ph,
+                )
+            )
+        return boxes
+    except Exception:
+        return []
+
+
+class _AnalyzeWorker(QThread):
+    finished_analysis = Signal(int, object, object)  # (generation, before_bd, after_bd)
+
+    def __init__(
+        self,
+        generation: int,
+        input_path: str,
+        output_path: str,
+        password: str,
+        halftone_prot: float,
+    ) -> None:
         super().__init__()
+        self.generation = generation
         self.input_path = input_path
         self.output_path = output_path
         self.password = password
@@ -91,14 +297,16 @@ class _AnalyzeWorker(QThread):
                 password="",
                 classify_pages=False,
             )
-        self.finished_analysis.emit(before, after)
+        self.finished_analysis.emit(self.generation, before, after)
 
 
 class _SinglePagePreviewWorker(QThread):
-    preview_ready = Signal(bytes, object, int, int, float, str)  # (pdf_bytes, cls, orig_b, comp_b, elapsed, err)
+    # (request_id, page_index, pdf_bytes, cls, orig_b, comp_b, elapsed, err)
+    preview_ready = Signal(int, int, bytes, object, int, int, float, str)
 
     def __init__(
         self,
+        request_id: int,
         input_path: str,
         page_index: int,
         settings: CompressionSettings,
@@ -106,11 +314,16 @@ class _SinglePagePreviewWorker(QThread):
         password: str,
     ) -> None:
         super().__init__()
+        self.request_id = request_id
         self.input_path = input_path
         self.page_index = page_index
         self.settings = settings
         self.tool_paths = tool_paths
         self.password = password
+        self.token = CancellationToken()
+
+    def cancel(self) -> None:
+        self.token.cancel()
 
     def run(self) -> None:
         t0 = time.perf_counter()
@@ -121,30 +334,61 @@ class _SinglePagePreviewWorker(QThread):
                 self.settings,
                 tool_paths=self.tool_paths,
                 password=self.password,
+                token=self.token,
             )
-            self.preview_ready.emit(pdf_bytes, cls, orig_b, comp_b, time.perf_counter() - t0, "")
+            if self.token.is_cancelled:
+                return
+            self.preview_ready.emit(
+                self.request_id,
+                self.page_index,
+                pdf_bytes,
+                cls,
+                orig_b,
+                comp_b,
+                time.perf_counter() - t0,
+                "",
+            )
+        except CancelledError:
+            return
         except Exception as exc:
-            self.preview_ready.emit(b"", None, 0, 0, time.perf_counter() - t0, str(exc))
+            if not self.token.is_cancelled:
+                self.preview_ready.emit(
+                    self.request_id,
+                    self.page_index,
+                    b"",
+                    None,
+                    0,
+                    0,
+                    time.perf_counter() - t0,
+                    str(exc),
+                )
 
 
 class _EstimateWorker(QThread):
-    progress_updated = Signal(float, str)
-    estimate_ready = Signal(object, str)  # (SizeEstimate | None, error_msg)
+    progress_updated = Signal(int, float, str)
+    estimate_ready = Signal(int, object, str)  # (generation, SizeEstimate | None, error_msg)
 
     def __init__(
         self,
+        generation: int,
         input_path: str,
         settings: CompressionSettings,
         tool_paths: ToolPaths,
         password: str,
         existing_classifications: dict[int, PageClassification],
+        *,
+        max_sample_pages: int = 5,
+        force_exact: bool = False,
     ) -> None:
         super().__init__()
+        self.generation = generation
         self.input_path = input_path
         self.settings = settings
         self.tool_paths = tool_paths
         self.password = password
         self.existing_classifications = existing_classifications
+        self.max_sample_pages = max_sample_pages
+        self.force_exact = force_exact
         self.token = CancellationToken()
 
     def cancel(self) -> None:
@@ -157,18 +401,20 @@ class _EstimateWorker(QThread):
                 self.settings,
                 tool_paths=self.tool_paths,
                 password=self.password,
+                max_sample_pages=self.max_sample_pages,
+                force_exact=self.force_exact,
                 existing_classifications=self.existing_classifications,
                 token=self.token,
-                progress_cb=lambda frac, msg: self.progress_updated.emit(frac, msg),
+                progress_cb=lambda frac, msg: self.progress_updated.emit(self.generation, frac, msg),
             )
             if self.token.is_cancelled:
                 return
-            self.estimate_ready.emit(est, est.error)
+            self.estimate_ready.emit(self.generation, est, est.error)
         except CancelledError:
             return
         except Exception as exc:
             if not self.token.is_cancelled:
-                self.estimate_ready.emit(None, str(exc))
+                self.estimate_ready.emit(self.generation, None, str(exc))
 
 
 class StackedBarChartWidget(QWidget):
@@ -229,7 +475,6 @@ class StackedBarChartWidget(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         w = self.width()
-        h = self.height()
         self._hit_regions.clear()
         if not self._before:
             painter.setPen(QColor("#94A3B8"))
@@ -251,7 +496,11 @@ class StackedBarChartWidget(QWidget):
             font = QFont(self.font())
             font.setBold(True)
             painter.setFont(font)
-            painter.drawText(QRectF(6, y, left_margin - 12, bar_h), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, label)
+            painter.drawText(
+                QRectF(6, y, left_margin - 12, bar_h),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+                label,
+            )
 
             total_w = bar_w * (bd.file_size / max_bytes)
             cat_sum = max(1, sum(bd.categories.values()))
@@ -300,7 +549,6 @@ class StackedBarChartWidget(QWidget):
         else:
             legend_y = 56
 
-        # Draw compact color legend wrapping neatly across width
         lx = 12
         ly = legend_y
         small_font = QFont(self.font())
@@ -308,7 +556,9 @@ class StackedBarChartWidget(QWidget):
         painter.setFont(small_font)
         fm = painter.fontMetrics()
         for cat in BREAKDOWN_CATEGORIES:
-            short = cat.replace("Private App Data (/PieceInfo)", "/PieceInfo").replace("Page Content Streams", "Content")
+            short = cat.replace("Private App Data (/PieceInfo)", "/PieceInfo").replace(
+                "Page Content Streams", "Content"
+            )
             tw = fm.horizontalAdvance(short) + 26
             if lx + tw > w - 10:
                 lx = 12
@@ -331,17 +581,26 @@ class StackedBarChartWidget(QWidget):
 
 
 class VisualCompareCanvas(QWidget):
-    """Interactive zoomable, pannable Before/After renderer supporting Split Curtain and Side-by-Side modes."""
+    """Interactive zoomable, pannable renderer supporting Split Curtain, Side-by-Side, Diff Heatmap, Hold-Original, and OCR Overlay."""
 
     zoom_changed = Signal(float)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setMinimumSize(500, 420)
+        self.setMinimumSize(420, 380)
         self.setMouseTracking(True)
         self._before_pm: QPixmap | None = None
         self._after_pm: QPixmap | None = None
-        self._split_mode = True  # True = Split Curtain, False = Side-by-Side
+        self._diff_pm: QPixmap | None = None
+        self._last_ssim: float | None = None
+        self._view_mode: str = "split"  # "split" | "side_by_side" | "diff"
+        self._diff_gain: int = 4
+        self._hold_original: bool = False
+        self._ocr_overlay: bool = False
+        self._before_ocr_boxes: list[tuple[float, float, float, float]] = []
+        self._after_ocr_boxes: list[tuple[float, float, float, float]] = []
+        self._before_label: str = "BEFORE (Original)"
+        self._after_label: str = "AFTER (Compressed)"
         self._split_pos = 0.5  # 0.0 - 1.0
         self._zoom = 1.0
         self._fit_mode = True
@@ -350,17 +609,76 @@ class VisualCompareCanvas(QWidget):
         self._dragging_pan = False
         self._last_mouse = QPointF()
 
-    def set_images(self, before: QPixmap | None, after: QPixmap | None, reset_view: bool = False) -> None:
+    def set_images(
+        self,
+        before: QPixmap | None,
+        after: QPixmap | None,
+        reset_view: bool = False,
+        *,
+        before_label: str = "BEFORE (Original)",
+        after_label: str = "AFTER (Compressed)",
+        before_ocr_boxes: list[tuple[float, float, float, float]] | None = None,
+        after_ocr_boxes: list[tuple[float, float, float, float]] | None = None,
+    ) -> float | None:
         self._before_pm = before
         self._after_pm = after
+        self._before_label = before_label
+        self._after_label = after_label
+        self._before_ocr_boxes = before_ocr_boxes or []
+        self._after_ocr_boxes = after_ocr_boxes or []
+        self._diff_pm = None
+        self._last_ssim = None
+        if before is not None and after is not None and not before.isNull() and not after.isNull():
+            self._diff_pm, self._last_ssim = _compute_diff_heatmap_and_ssim(
+                before, after, gain=self._diff_gain
+            )
         if reset_view:
             self._pan = QPointF(0.0, 0.0)
             self._fit_mode = True
         self.update()
+        return self._last_ssim
+
+    @property
+    def last_ssim(self) -> float | None:
+        return self._last_ssim
+
+    @property
+    def is_fit_mode(self) -> bool:
+        return self._fit_mode
+
+    @property
+    def zoom_factor(self) -> float:
+        return self._zoom
+
+    def set_view_mode(self, mode: str) -> None:
+        self._view_mode = mode if mode in ("split", "side_by_side", "diff") else "split"
+        self.update()
 
     def set_split_mode(self, split: bool) -> None:
-        self._split_mode = split
+        self.set_view_mode("split" if split else "side_by_side")
+
+    def set_diff_gain(self, gain: int) -> None:
+        self._diff_gain = max(1, int(gain))
+        if (
+            self._before_pm is not None
+            and self._after_pm is not None
+            and not self._before_pm.isNull()
+            and not self._after_pm.isNull()
+        ):
+            self._diff_pm, self._last_ssim = _compute_diff_heatmap_and_ssim(
+                self._before_pm, self._after_pm, gain=self._diff_gain
+            )
         self.update()
+
+    def set_hold_original(self, active: bool) -> None:
+        if self._hold_original != active:
+            self._hold_original = active
+            self.update()
+
+    def set_ocr_overlay(self, enabled: bool) -> None:
+        if self._ocr_overlay != enabled:
+            self._ocr_overlay = enabled
+            self.update()
 
     def set_zoom_fit(self) -> None:
         self._fit_mode = True
@@ -380,7 +698,8 @@ class VisualCompareCanvas(QWidget):
             return 1.0
         if not self._fit_mode:
             return self._zoom
-        avail_w = max(40.0, (self.width() - 28.0) if self._split_mode else (self.width() - 36.0) / 2.0)
+        single_pane = self._view_mode in ("split", "diff") or self._hold_original
+        avail_w = max(40.0, (self.width() - 28.0) if single_pane else (self.width() - 36.0) / 2.0)
         avail_h = max(40.0, self.height() - 28.0)
         return min(avail_w / max(1, ref.width()), avail_h / max(1, ref.height()))
 
@@ -392,7 +711,6 @@ class VisualCompareCanvas(QWidget):
             self.set_zoom_factor(cur * step)
             event.accept()
             return
-        # Vertical scroll pans smoothly
         dy = event.angleDelta().y() * 0.45
         self._pan = QPointF(self._pan.x(), self._pan.y() + dy)
         self.update()
@@ -401,7 +719,7 @@ class VisualCompareCanvas(QWidget):
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             pos = event.position()
-            if self._split_mode and self._after_pm is not None:
+            if self._view_mode == "split" and not self._hold_original and self._after_pm is not None:
                 curtain_x = self._split_pos * self.width()
                 if abs(pos.x() - curtain_x) <= 14:
                     self._dragging_curtain = True
@@ -423,7 +741,7 @@ class VisualCompareCanvas(QWidget):
             self._pan = QPointF(self._pan.x() + delta.x(), self._pan.y() + delta.y())
             self.update()
             return
-        if self._split_mode and self._after_pm is not None:
+        if self._view_mode == "split" and not self._hold_original and self._after_pm is not None:
             curtain_x = self._split_pos * self.width()
             if abs(pos.x() - curtain_x) <= 12:
                 self.setCursor(Qt.CursorShape.SplitHCursor)
@@ -434,6 +752,27 @@ class VisualCompareCanvas(QWidget):
         self._dragging_curtain = False
         self._dragging_pan = False
         self.setCursor(Qt.CursorShape.ArrowCursor)
+
+    @staticmethod
+    def _draw_ocr_boxes(
+        painter: QPainter,
+        target_rect: QRectF,
+        boxes: list[tuple[float, float, float, float]],
+        color: QColor,
+    ) -> None:
+        if not boxes:
+            return
+        fill = QColor(color)
+        fill.setAlpha(45)
+        pen = QPen(color, 1.0)
+        painter.save()
+        painter.setPen(pen)
+        painter.setBrush(fill)
+        tx, ty, tw, th = target_rect.x(), target_rect.y(), target_rect.width(), target_rect.height()
+        for u0, v0, u1, v1 in boxes:
+            r = QRectF(tx + u0 * tw, ty + v0 * th, max(1.0, (u1 - u0) * tw), max(1.0, (v1 - v0) * th))
+            painter.drawRect(r)
+        painter.restore()
 
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
@@ -450,7 +789,39 @@ class VisualCompareCanvas(QWidget):
         dw = ref.width() * scale
         dh = ref.height() * scale
 
-        if self._split_mode:
+        # Hold-to-Peek Original overrides all modes cleanly
+        if self._hold_original and self._before_pm is not None:
+            cx = (self.width() - dw) / 2.0 + self._pan.x()
+            cy = (self.height() - dh) / 2.0 + self._pan.y()
+            target_rect = QRectF(cx, cy, dw, dh)
+            painter.drawPixmap(target_rect, self._before_pm, QRectF(self._before_pm.rect()))
+            if self._ocr_overlay:
+                self._draw_ocr_boxes(painter, target_rect, self._before_ocr_boxes, QColor("#38BDF8"))
+            self._draw_pill(painter, 12, 12, f"PEEKING: {self._before_label}")
+            return
+
+        if self._view_mode == "diff":
+            cx = (self.width() - dw) / 2.0 + self._pan.x()
+            cy = (self.height() - dh) / 2.0 + self._pan.y()
+            target_rect = QRectF(cx, cy, dw, dh)
+            if self._diff_pm is None or self._diff_pm.isNull():
+                if self._before_pm:
+                    painter.drawPixmap(target_rect, self._before_pm, QRectF(self._before_pm.rect()))
+                self._draw_pill(painter, 12, 12, "ORIGINAL (Run Preview to view Diff Heatmap)")
+                return
+            painter.drawPixmap(target_rect, self._diff_pm, QRectF(self._diff_pm.rect()))
+            if self._ocr_overlay:
+                self._draw_ocr_boxes(painter, target_rect, self._after_ocr_boxes, QColor("#22C55E"))
+            ssim_txt = f"  •  SSIM {self._last_ssim:.4f}" if self._last_ssim is not None else ""
+            self._draw_pill(
+                painter,
+                12,
+                12,
+                f"DIFF HEATMAP ({self._diff_gain}× gain){ssim_txt}",
+            )
+            return
+
+        if self._view_mode == "split":
             cx = (self.width() - dw) / 2.0 + self._pan.x()
             cy = (self.height() - dh) / 2.0 + self._pan.y()
             target_rect = QRectF(cx, cy, dw, dh)
@@ -458,22 +829,28 @@ class VisualCompareCanvas(QWidget):
             if self._after_pm is None:
                 if self._before_pm:
                     painter.drawPixmap(target_rect, self._before_pm, QRectF(self._before_pm.rect()))
-                self._draw_pill(painter, 12, 12, "ORIGINAL (Click 'Quick Single-Page Preview' to compare)")
+                    if self._ocr_overlay:
+                        self._draw_ocr_boxes(painter, target_rect, self._before_ocr_boxes, QColor("#38BDF8"))
+                self._draw_pill(painter, 12, 12, "ORIGINAL (Click 'Preview' or enable Auto to compare)")
                 return
 
             split_x = self._split_pos * self.width()
 
-            # Left half: BEFORE
+            # Left half: BEFORE / BASELINE A
             painter.save()
             painter.setClipRect(QRectF(0, 0, split_x, self.height()))
             if self._before_pm:
                 painter.drawPixmap(target_rect, self._before_pm, QRectF(self._before_pm.rect()))
+                if self._ocr_overlay:
+                    self._draw_ocr_boxes(painter, target_rect, self._before_ocr_boxes, QColor("#38BDF8"))
             painter.restore()
 
-            # Right half: AFTER
+            # Right half: AFTER / B
             painter.save()
             painter.setClipRect(QRectF(split_x, 0, self.width() - split_x, self.height()))
             painter.drawPixmap(target_rect, self._after_pm, QRectF(self._after_pm.rect()))
+            if self._ocr_overlay:
+                self._draw_ocr_boxes(painter, target_rect, self._after_ocr_boxes, QColor("#22C55E"))
             painter.restore()
 
             # Curtain divider + grab handle
@@ -485,8 +862,9 @@ class VisualCompareCanvas(QWidget):
             painter.setPen(QColor("#FFFFFF"))
             painter.drawText(QRectF(split_x - 11, mid_y - 20, 22, 40), Qt.AlignmentFlag.AlignCenter, "⇔")
 
-            self._draw_pill(painter, 12, 12, "BEFORE (Original)")
-            self._draw_pill(painter, self.width() - 165, 12, "AFTER (Compressed)")
+            self._draw_pill(painter, 12, 12, self._before_label)
+            after_w = painter.fontMetrics().horizontalAdvance(self._after_label) + 18
+            self._draw_pill(painter, max(12, self.width() - after_w - 12), 12, self._after_label)
         else:
             # Side-by-Side synchronized pan & zoom
             half_w = self.width() / 2.0
@@ -496,30 +874,36 @@ class VisualCompareCanvas(QWidget):
             lx = (half_w - dw) / 2.0 + self._pan.x()
             ly = (self.height() - dh) / 2.0 + self._pan.y()
             rx = half_w + (half_w - dw) / 2.0 + self._pan.x()
+            left_rect = QRectF(lx, ly, dw, dh)
+            right_rect = QRectF(rx, ly, dw, dh)
 
             painter.save()
             painter.setClipRect(left_clip)
             if self._before_pm:
-                painter.drawPixmap(QRectF(lx, ly, dw, dh), self._before_pm, QRectF(self._before_pm.rect()))
+                painter.drawPixmap(left_rect, self._before_pm, QRectF(self._before_pm.rect()))
+                if self._ocr_overlay:
+                    self._draw_ocr_boxes(painter, left_rect, self._before_ocr_boxes, QColor("#38BDF8"))
             painter.restore()
 
             painter.save()
             painter.setClipRect(right_clip)
             if self._after_pm:
-                painter.drawPixmap(QRectF(rx, ly, dw, dh), self._after_pm, QRectF(self._after_pm.rect()))
+                painter.drawPixmap(right_rect, self._after_pm, QRectF(self._after_pm.rect()))
+                if self._ocr_overlay:
+                    self._draw_ocr_boxes(painter, right_rect, self._after_ocr_boxes, QColor("#22C55E"))
             else:
                 painter.setPen(QColor("#94A3B8"))
                 painter.drawText(
                     right_clip,
                     Qt.AlignmentFlag.AlignCenter,
-                    "No compressed output yet.\nClick 'Quick Single-Page Preview' above.",
+                    "No compressed output yet.\nClick 'Preview' or enable Auto above.",
                 )
             painter.restore()
 
             painter.setPen(QPen(QColor("#334155"), 2.0))
             painter.drawLine(QPointF(half_w, 0), QPointF(half_w, self.height()))
-            self._draw_pill(painter, 12, 12, "BEFORE (Original)")
-            self._draw_pill(painter, int(half_w) + 12, 12, "AFTER (Compressed)")
+            self._draw_pill(painter, 12, 12, self._before_label)
+            self._draw_pill(painter, int(half_w) + 12, 12, self._after_label)
 
     @staticmethod
     def _draw_pill(painter: QPainter, x: int, y: int, text: str) -> None:
@@ -540,10 +924,375 @@ def _render_fitz_page_to_pixmap(doc: fitz.Document, page_index: int, dpi: int = 
     return QPixmap.fromImage(img)
 
 
+class _LiveTuningDrawer(QWidget):
+    """Collapsible compact compression settings sidebar inside the Inspector (two-way synced with MainWindow)."""
+
+    settings_edited = Signal(object)  # CompressionSettings
+    preset_selected = Signal(str)  # preset_id
+
+    def __init__(self, presets: list[Preset], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._presets: list[Preset] = list(presets)
+        self._base_settings = CompressionSettings()
+        self._loading = False
+        self.setMinimumWidth(320)
+        self.setMaximumWidth(380)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(2, 0, 0, 0)
+        outer.setSpacing(6)
+
+        inner = QWidget()
+        lay = QVBoxLayout(inner)
+        lay.setContentsMargins(6, 6, 6, 6)
+        lay.setSpacing(8)
+
+        # ---- Preset & Engine ----
+        g_top = QGroupBox("Preset && Engine")
+        set_tooltip(g_top, SETTINGS_TOOLTIPS["combo_preset"])
+        ft = QFormLayout(g_top)
+        ft.setContentsMargins(8, 8, 8, 8)
+        _configure_form(ft)
+
+        self.combo_preset = QComboBox()
+        set_tooltip(self.combo_preset, SETTINGS_TOOLTIPS["combo_preset"])
+        self.combo_engine = QComboBox()
+        self.combo_engine.addItem("Auto (Ghostscript / Python)", EngineKind.AUTO)
+        self.combo_engine.addItem("Acrobat-Style Maximum Hybrid", EngineKind.ACROBAT_MAX)
+        self.combo_engine.addItem("Ghostscript (pdfwrite)", EngineKind.GHOSTSCRIPT)
+        self.combo_engine.addItem("Python (pikepdf + Pillow)", EngineKind.PYTHON)
+        set_combo_item_tooltips(self.combo_engine, ENGINE_ITEM_TOOLTIPS)
+        _make_combo_compact(self.combo_engine, min_chars=8)
+
+        ft.addRow("Preset:", self.combo_preset)
+        ft.addRow("Engine:", self.combo_engine)
+        set_row_tooltip(ft, self.combo_preset, SETTINGS_TOOLTIPS["combo_preset"])
+        set_row_tooltip(ft, self.combo_engine, SETTINGS_TOOLTIPS["engine"])
+        lay.addWidget(g_top)
+
+        # ---- Standard Image Controls ----
+        g_img = QGroupBox("Images")
+        set_tooltip(g_img, SETTINGS_TOOLTIPS["g_img_std"])
+        fi = QFormLayout(g_img)
+        fi.setContentsMargins(8, 8, 8, 8)
+        _configure_form(fi)
+
+        self.chk_downsample = QCheckBox("Enable image downsampling")
+        set_tooltip(self.chk_downsample, SETTINGS_TOOLTIPS["chk_downsample"])
+
+        self.spin_color_dpi = QSpinBox()
+        self.spin_color_dpi.setRange(36, 1200)
+        self.spin_color_dpi.setSingleStep(10)
+        self.spin_color_dpi.setSuffix(" DPI")
+
+        self.combo_img_codec = QComboBox()
+        self.combo_img_codec.addItem("Auto (Photo JPEG / UI Indexed Shootout)", ImageCodec.AUTO)
+        self.combo_img_codec.addItem("JPEG (/DCTDecode Progressive)", ImageCodec.JPEG)
+        self.combo_img_codec.addItem("JPEG 2000 (/JPXDecode)", ImageCodec.JPX)
+        self.combo_img_codec.addItem("Indexed Flate (UI / Diagrams)", ImageCodec.INDEXED_FLATE)
+        self.combo_img_codec.addItem("Flate / Lossless (PNG Predictor 15)", ImageCodec.FLATE)
+        self.combo_img_codec.addItem("JBIG2", ImageCodec.JBIG2)
+        set_combo_item_tooltips(self.combo_img_codec, IMAGE_CODEC_ITEM_TOOLTIPS)
+        _make_combo_compact(self.combo_img_codec, min_chars=8)
+
+        q_row, self.slider_quality, self.spin_quality = _make_slider_row(1, 100, 75, spin_width=44)
+
+        self.spin_ssim_floor = QDoubleSpinBox()
+        self.spin_ssim_floor.setRange(0.0, 0.99)
+        self.spin_ssim_floor.setSingleStep(0.02)
+        self.spin_ssim_floor.setDecimals(2)
+        self.spin_ssim_floor.setSpecialValueText("Off (Fixed)")
+
+        self.combo_color_conv = QComboBox()
+        self.combo_color_conv.addItem("Original (Unchanged)", ColorConversion.ORIGINAL)
+        self.combo_color_conv.addItem("Convert to sRGB", ColorConversion.SRGB)
+        self.combo_color_conv.addItem("Convert to Grayscale", ColorConversion.GRAYSCALE)
+        self.combo_color_conv.addItem("Convert to Monochrome B&W", ColorConversion.MONOCHROME)
+        set_combo_item_tooltips(self.combo_color_conv, COLOR_CONV_ITEM_TOOLTIPS)
+        _make_combo_compact(self.combo_color_conv, min_chars=8)
+
+        self.chk_auto_gray = QCheckBox("Auto-demote neutral RGB to Grayscale")
+        set_tooltip(self.chk_auto_gray, SETTINGS_TOOLTIPS["chk_auto_gray"])
+
+        fi.addRow(self.chk_downsample)
+        fi.addRow("Image DPI:", self.spin_color_dpi)
+        fi.addRow("Codec:", self.combo_img_codec)
+        fi.addRow("Quality:", q_row)
+        fi.addRow("SSIM Floor:", self.spin_ssim_floor)
+        fi.addRow("Color:", self.combo_color_conv)
+        fi.addRow(self.chk_auto_gray)
+
+        set_row_tooltip(fi, self.spin_color_dpi, SETTINGS_TOOLTIPS["color_dpi"])
+        set_row_tooltip(fi, self.combo_img_codec, SETTINGS_TOOLTIPS["img_codec"])
+        set_row_tooltip(fi, q_row, SETTINGS_TOOLTIPS["quality"])
+        set_row_tooltip(fi, self.spin_ssim_floor, SETTINGS_TOOLTIPS["ssim_floor"])
+        set_row_tooltip(fi, self.combo_color_conv, SETTINGS_TOOLTIPS["color_conv"])
+        lay.addWidget(g_img)
+
+        # ---- Acrobat-Max Hybrid Controls ----
+        self.group_hybrid = QGroupBox("Acrobat-Max (1-Bit, MRC && Photos)")
+        set_tooltip(self.group_hybrid, SETTINGS_TOOLTIPS["g_bin"])
+        fh = QFormLayout(self.group_hybrid)
+        fh.setContentsMargins(8, 8, 8, 8)
+        _configure_form(fh)
+
+        self.combo_mono_mode = QComboBox()
+        self.combo_mono_mode.addItem("Auto (Intelligent)", MonoConversionMode.AUTO)
+        self.combo_mono_mode.addItem("Force All Scans", MonoConversionMode.FORCE_ALL_SCANS)
+        self.combo_mono_mode.addItem("Off (Keep Color/Gray)", MonoConversionMode.OFF)
+        set_combo_item_tooltips(self.combo_mono_mode, MONO_MODE_ITEM_TOOLTIPS)
+        _make_combo_compact(self.combo_mono_mode, min_chars=8)
+
+        self.combo_mono_codec = QComboBox()
+        self.combo_mono_codec.addItem("Auto (Smart 1-Bit)", MonoCodec.AUTO)
+        self.combo_mono_codec.addItem("JBIG2", MonoCodec.JBIG2)
+        self.combo_mono_codec.addItem("CCITT Group 4 Only", MonoCodec.CCITT)
+        set_combo_item_tooltips(self.combo_mono_codec, MONO_CODEC_ITEM_TOOLTIPS)
+        _make_combo_compact(self.combo_mono_codec, min_chars=8)
+
+        self.spin_text_dpi = QSpinBox()
+        self.spin_text_dpi.setRange(150, 600)
+        self.spin_text_dpi.setSingleStep(50)
+        self.spin_text_dpi.setSuffix(" DPI")
+
+        self.combo_bin_method = QComboBox()
+        self.combo_bin_method.addItem("Auto (Sauvola / Otsu)", BinarizeMethod.AUTO)
+        self.combo_bin_method.addItem("Sauvola (Local Adaptive)", BinarizeMethod.SAUVOLA)
+        self.combo_bin_method.addItem("Otsu (Global)", BinarizeMethod.OTSU)
+        self.combo_bin_method.addItem("Fixed Threshold", BinarizeMethod.FIXED)
+        set_combo_item_tooltips(self.combo_bin_method, BINARIZE_METHOD_ITEM_TOOLTIPS)
+        _make_combo_compact(self.combo_bin_method, min_chars=8)
+
+        ft_row, self.slider_fixed_thresh, self.spin_fixed_thresh = _make_slider_row(
+            20, 240, 160, spin_width=44
+        )
+        bias_row, self.slider_darkness, self.spin_darkness = _make_slider_row(
+            -100, 100, 0, suffix="%", signed=True, spin_width=50
+        )
+        hp_row, self.slider_halftone, self.spin_halftone = _make_slider_row(
+            0, 100, 55, suffix="%", spin_width=46
+        )
+
+        self.combo_mixed_mode = QComboBox()
+        self.combo_mixed_mode.addItem("Auto (Hybrid MRC / ROI Cutout)", MixedPageMode.AUTO)
+        self.combo_mixed_mode.addItem("Hybrid 2/3-Layer MRC", MixedPageMode.MRC)
+        self.combo_mixed_mode.addItem("1-Bit Base + Photo ROI Cutouts", MixedPageMode.ROI_CUTOUT)
+        self.combo_mixed_mode.addItem("Off (Whole-Page Photo)", MixedPageMode.OFF)
+        set_combo_item_tooltips(self.combo_mixed_mode, MIXED_MODE_ITEM_TOOLTIPS)
+        _make_combo_compact(self.combo_mixed_mode, min_chars=8)
+
+        self.spin_mrc_bg_dpi = QSpinBox()
+        self.spin_mrc_bg_dpi.setRange(72, 250)
+        self.spin_mrc_bg_dpi.setSingleStep(10)
+        self.spin_mrc_bg_dpi.setSuffix(" DPI")
+
+        self.spin_photo_dpi = QSpinBox()
+        self.spin_photo_dpi.setRange(72, 300)
+        self.spin_photo_dpi.setSingleStep(10)
+        self.spin_photo_dpi.setSuffix(" DPI")
+
+        self.combo_photo_codec = QComboBox()
+        self.combo_photo_codec.addItem("JPEG 2000 (/JPXDecode)", PhotoCodec.JPX)
+        self.combo_photo_codec.addItem("JPEG (/DCTDecode)", PhotoCodec.JPEG)
+        set_combo_item_tooltips(self.combo_photo_codec, PHOTO_CODEC_ITEM_TOOLTIPS)
+        _make_combo_compact(self.combo_photo_codec, min_chars=8)
+
+        pq_row, self.slider_photo_quality, self.spin_photo_quality = _make_slider_row(
+            1, 100, 70, spin_width=44
+        )
+
+        fh.addRow("1-Bit Mode:", self.combo_mono_mode)
+        fh.addRow("1-Bit Codec:", self.combo_mono_codec)
+        fh.addRow("Text DPI:", self.spin_text_dpi)
+        fh.addRow("Binarize:", self.combo_bin_method)
+        fh.addRow("Fixed Thr:", ft_row)
+        fh.addRow("Darkness:", bias_row)
+        fh.addRow("Photo Prot:", hp_row)
+        fh.addRow("Mixed Mode:", self.combo_mixed_mode)
+        fh.addRow("MRC BG DPI:", self.spin_mrc_bg_dpi)
+        fh.addRow("Photo DPI:", self.spin_photo_dpi)
+        fh.addRow("Photo Codec:", self.combo_photo_codec)
+        fh.addRow("Photo Qual:", pq_row)
+
+        set_row_tooltip(fh, self.combo_mono_mode, SETTINGS_TOOLTIPS["mono_mode"])
+        set_row_tooltip(fh, self.combo_mono_codec, SETTINGS_TOOLTIPS["mono_codec"])
+        set_row_tooltip(fh, self.spin_text_dpi, SETTINGS_TOOLTIPS["text_dpi"])
+        set_row_tooltip(fh, self.combo_bin_method, SETTINGS_TOOLTIPS["bin_method"])
+        set_row_tooltip(fh, ft_row, SETTINGS_TOOLTIPS["fixed_thresh"])
+        set_row_tooltip(fh, bias_row, SETTINGS_TOOLTIPS["darkness_bias"])
+        set_row_tooltip(fh, hp_row, SETTINGS_TOOLTIPS["halftone_protect"])
+        set_row_tooltip(fh, self.combo_mixed_mode, SETTINGS_TOOLTIPS["mixed_mode"])
+        set_row_tooltip(fh, self.spin_mrc_bg_dpi, SETTINGS_TOOLTIPS["mrc_bg_dpi"])
+        set_row_tooltip(fh, self.spin_photo_dpi, SETTINGS_TOOLTIPS["photo_dpi"])
+        set_row_tooltip(fh, self.combo_photo_codec, SETTINGS_TOOLTIPS["photo_codec"])
+        set_row_tooltip(fh, pq_row, SETTINGS_TOOLTIPS["photo_quality"])
+        lay.addWidget(self.group_hybrid)
+        lay.addStretch()
+
+        outer.addWidget(_wrap_scroll(inner))
+
+        self.set_presets(self._presets)
+        self._connect_signals()
+
+    def set_presets(self, presets: list[Preset]) -> None:
+        self._presets = list(presets)
+        cur_id = self.combo_preset.currentData()
+        self._loading = True
+        try:
+            self.combo_preset.clear()
+            for idx, p in enumerate(self._presets):
+                label = p.name if p.builtin else f"{p.name} (Custom)"
+                self.combo_preset.addItem(label, p.id)
+                self.combo_preset.setItemData(idx, build_preset_tooltip(p), Qt.ItemDataRole.ToolTipRole)
+            _make_combo_compact(self.combo_preset, min_chars=8)
+            if cur_id:
+                self._set_combo(self.combo_preset, cur_id)
+        finally:
+            self._loading = False
+
+    def _connect_signals(self) -> None:
+        self.combo_preset.currentIndexChanged.connect(self._on_preset_changed)
+        for combo in (
+            self.combo_engine,
+            self.combo_img_codec,
+            self.combo_color_conv,
+            self.combo_mono_mode,
+            self.combo_mono_codec,
+            self.combo_bin_method,
+            self.combo_mixed_mode,
+            self.combo_photo_codec,
+        ):
+            combo.currentIndexChanged.connect(self._on_control_edited)
+        for spin in (
+            self.spin_color_dpi,
+            self.spin_ssim_floor,
+            self.spin_text_dpi,
+            self.spin_mrc_bg_dpi,
+            self.spin_photo_dpi,
+        ):
+            spin.valueChanged.connect(self._on_control_edited)
+        for slider in (
+            self.slider_quality,
+            self.slider_fixed_thresh,
+            self.slider_darkness,
+            self.slider_halftone,
+            self.slider_photo_quality,
+        ):
+            slider.valueChanged.connect(self._on_control_edited)
+        for chk in (self.chk_downsample, self.chk_auto_gray):
+            chk.toggled.connect(self._on_control_edited)
+
+    @staticmethod
+    def _set_combo(combo: QComboBox, value: object) -> None:
+        for i in range(combo.count()):
+            if combo.itemData(i) == value:
+                combo.setCurrentIndex(i)
+                return
+
+    def _sync_enabled(self) -> None:
+        is_acrobat = (self.combo_engine.currentData() or EngineKind.AUTO) == EngineKind.ACROBAT_MAX
+        self.group_hybrid.setEnabled(is_acrobat)
+        self.spin_color_dpi.setEnabled(self.chk_downsample.isChecked())
+        bin_fixed = is_acrobat and (self.combo_bin_method.currentData() == BinarizeMethod.FIXED)
+        self.slider_fixed_thresh.setEnabled(bin_fixed)
+        self.spin_fixed_thresh.setEnabled(bin_fixed)
+        mrc_on = is_acrobat and (self.combo_mixed_mode.currentData() != MixedPageMode.OFF)
+        self.spin_mrc_bg_dpi.setEnabled(mrc_on)
+
+    def load_settings(self, s: CompressionSettings) -> None:
+        self._base_settings = s.clone()
+        self._loading = True
+        try:
+            self._set_combo(self.combo_preset, s.preset_id)
+            self._set_combo(self.combo_engine, s.engine)
+            self.chk_downsample.setChecked(s.images.enable_downsample)
+            self.spin_color_dpi.setValue(s.images.color_dpi)
+            self._set_combo(self.combo_img_codec, s.images.codec)
+            self.slider_quality.setValue(s.images.quality)
+            self.spin_ssim_floor.setValue(s.images.ssim_floor)
+            self._set_combo(self.combo_color_conv, s.images.color_conversion)
+            self.chk_auto_gray.setChecked(s.images.auto_grayscale_neutral)
+
+            self._set_combo(self.combo_mono_mode, s.mono.mode)
+            self._set_combo(self.combo_mono_codec, s.mono.mono_codec)
+            self.spin_text_dpi.setValue(s.mono.text_dpi)
+            self._set_combo(self.combo_bin_method, s.mono.binarize_method)
+            self.slider_fixed_thresh.setValue(s.mono.fixed_threshold)
+            self.slider_darkness.setValue(int(round(s.mono.darkness_bias * 100)))
+            self.slider_halftone.setValue(int(round(s.mono.halftone_protection * 100)))
+            self._set_combo(self.combo_mixed_mode, s.mono.mixed_mode)
+            self.spin_mrc_bg_dpi.setValue(s.mono.mrc_bg_dpi)
+            self.spin_photo_dpi.setValue(s.mono.photo_dpi)
+            self._set_combo(self.combo_photo_codec, s.mono.photo_codec)
+            self.slider_photo_quality.setValue(s.mono.photo_quality)
+            self._sync_enabled()
+        finally:
+            self._loading = False
+
+    def collect_merged_settings(self) -> CompressionSettings:
+        s = self._base_settings.clone()
+        s.engine = EngineKind(self.combo_engine.currentData() or EngineKind.AUTO)
+        s.images.enable_downsample = self.chk_downsample.isChecked()
+        new_dpi = int(self.spin_color_dpi.value())
+        if new_dpi != s.images.color_dpi:
+            s.images.color_dpi = new_dpi
+            s.images.gray_dpi = new_dpi
+            s.images.color_threshold_dpi = max(new_dpi, int(round(new_dpi * 1.5)))
+            s.images.gray_threshold_dpi = max(new_dpi, int(round(new_dpi * 1.5)))
+        s.images.codec = ImageCodec(self.combo_img_codec.currentData() or ImageCodec.AUTO)
+        s.images.quality = int(self.slider_quality.value())
+        s.images.ssim_floor = float(self.spin_ssim_floor.value())
+        s.images.color_conversion = ColorConversion(
+            self.combo_color_conv.currentData() or ColorConversion.ORIGINAL
+        )
+        s.images.auto_grayscale_neutral = self.chk_auto_gray.isChecked()
+
+        s.mono.mode = MonoConversionMode(self.combo_mono_mode.currentData() or MonoConversionMode.AUTO)
+        s.mono.mono_codec = MonoCodec(self.combo_mono_codec.currentData() or MonoCodec.AUTO)
+        s.mono.text_dpi = int(self.spin_text_dpi.value())
+        s.mono.binarize_method = BinarizeMethod(
+            self.combo_bin_method.currentData() or BinarizeMethod.AUTO
+        )
+        s.mono.fixed_threshold = int(self.slider_fixed_thresh.value())
+        s.mono.darkness_bias = self.slider_darkness.value() / 100.0
+        s.mono.halftone_protection = self.slider_halftone.value() / 100.0
+        s.mono.mixed_mode = MixedPageMode(self.combo_mixed_mode.currentData() or MixedPageMode.AUTO)
+        s.mono.mrc_bg_dpi = int(self.spin_mrc_bg_dpi.value())
+        s.mono.photo_dpi = int(self.spin_photo_dpi.value())
+        s.mono.photo_codec = PhotoCodec(self.combo_photo_codec.currentData() or PhotoCodec.JPX)
+        s.mono.photo_quality = int(self.slider_photo_quality.value())
+        self._base_settings = s.clone()
+        return s
+
+    def _on_preset_changed(self) -> None:
+        if self._loading:
+            return
+        pid = self.combo_preset.currentData()
+        if not pid:
+            return
+        for p in self._presets:
+            if p.id == pid:
+                self.load_settings(p.settings)
+                self.preset_selected.emit(str(pid))
+                self.settings_edited.emit(p.settings.clone())
+                return
+
+    def _on_control_edited(self, *_args: object) -> None:
+        if self._loading:
+            return
+        self._sync_enabled()
+        self.settings_edited.emit(self.collect_merged_settings())
+
+
 class InspectorDialog(QDialog):
-    """Before/After Size Breakdown & Interactive Visual Diff Inspector with Per-Page Overrides."""
+    """Before/After Size Breakdown & Interactive Visual Diff Inspector with Live Tuning, PDF Switcher, and Per-Page Overrides."""
 
     overrides_updated = Signal(str, dict)  # (job_id, page_overrides)
+    settings_edited = Signal(object)  # CompressionSettings
+    preset_selected = Signal(str)  # preset_id
+    active_job_changed = Signal(str)  # job_id
+    open_pdf_requested = Signal(str)  # file_path
+    compress_job_requested = Signal(str)  # job_id
 
     def __init__(
         self,
@@ -551,35 +1300,63 @@ class InspectorDialog(QDialog):
         settings: CompressionSettings,
         tool_paths: ToolPaths,
         parent: QWidget | None = None,
+        *,
+        jobs: list[JobItem] | None = None,
+        presets: list[Preset] | None = None,
     ) -> None:
         super().__init__(parent)
         self.job = job
+        self._jobs: list[JobItem] = list(jobs) if jobs else [job]
+        if not any(j.id == job.id for j in self._jobs):
+            self._jobs.insert(0, job)
         self.settings = settings.clone()
         self.tool_paths = tool_paths
         self.overrides: dict[int, PageOverride] = dict(job.page_overrides)
         self._classifications: dict[int, PageClassification] = {}
-        if job.result and job.result.page_classifications:
-            for c in job.result.page_classifications:
-                self._classifications[c.page_index] = c
+        self._populate_initial_classifications(job)
 
+        self._generation = 0
+        self._preview_req_id = 0
         self._before_doc: fitz.Document | None = None
         self._after_doc: fitz.Document | None = None
         self._preview_doc: fitz.Document | None = None
         self._preview_page_index: int = -1
+        self._pinned_doc: fitz.Document | None = None
+        self._pinned_page_index: int = -1
+        self._pinned_desc: str = ""
+        self._last_render_dpi: int = 150
         self._before_bd: SizeBreakdown | None = None
         self._after_bd: SizeBreakdown | None = None
         self._last_estimate: SizeEstimate | None = None
         self._analyze_worker: _AnalyzeWorker | None = None
         self._preview_worker: _SinglePagePreviewWorker | None = None
         self._estimate_worker: _EstimateWorker | None = None
+        self._updating_file_combo = False
+        self._updating_filter_combo = False
+
+        # Debounce timer for live Auto-Update Preview
+        self._auto_preview_timer = QTimer(self)
+        self._auto_preview_timer.setSingleShot(True)
+        self._auto_preview_timer.setInterval(400)
+        self._auto_preview_timer.timeout.connect(self._run_quick_preview)
+
+        # Debounce timer for zoom-aware high-DPI re-render
+        self._zoom_rerender_timer = QTimer(self)
+        self._zoom_rerender_timer.setSingleShot(True)
+        self._zoom_rerender_timer.setInterval(180)
+        self._zoom_rerender_timer.timeout.connect(self._maybe_rerender_for_zoom)
 
         self.setWindowTitle(f"PDF Inspector — {Path(job.input_path).name}")
-        self.resize(1120, 760)
+        self.resize(1200, 780)
 
         root = QVBoxLayout(self)
-        root.setSpacing(8)
+        root.setSpacing(6)
 
+        root.addLayout(self._build_file_switcher_bar())
         root.addWidget(self._build_estimate_bar())
+
+        # Main splitter: Left = Inspector Tabs, Right = Collapsible Live Settings Drawer
+        self._main_splitter = QSplitter(Qt.Orientation.Horizontal)
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_visual_tab(), "Visual Compare && Per-Page Overrides")
@@ -587,32 +1364,91 @@ class InspectorDialog(QDialog):
         self.tabs.tabBar().setToolTipDuration(TOOLTIP_PERSIST_MS)
         for idx, tip in INSPECTOR_TAB_TOOLTIPS.items():
             self.tabs.setTabToolTip(idx, tip)
-        root.addWidget(self.tabs, stretch=1)
+        self._main_splitter.addWidget(self.tabs)
+
+        self.live_drawer = _LiveTuningDrawer(presets or build_builtin_presets())
+        self.live_drawer.load_settings(self.settings)
+        self.live_drawer.settings_edited.connect(self._on_drawer_settings_edited)
+        self.live_drawer.preset_selected.connect(self.preset_selected.emit)
+        self.live_drawer.setVisible(False)
+        self._main_splitter.addWidget(self.live_drawer)
+        self._main_splitter.setStretchFactor(0, 4)
+        self._main_splitter.setStretchFactor(1, 1)
+        root.addWidget(self._main_splitter, stretch=1)
 
         footer = QHBoxLayout()
         self.lbl_footer_status = QLabel("")
         self.lbl_footer_status.setObjectName("MutedLabel")
+        self.btn_compress_now = QPushButton("Compress This PDF")
+        self.btn_compress_now.setObjectName("PrimaryButton")
+        set_tooltip(self.btn_compress_now, INSPECTOR_TOOLTIPS["btn_compress_now"])
+        self.btn_compress_now.clicked.connect(lambda: self.compress_job_requested.emit(self.job.id))
         btn_close = QPushButton("Close")
         set_tooltip(btn_close, INSPECTOR_TOOLTIPS["btn_close"])
-        btn_close.clicked.connect(self.accept)
+        btn_close.clicked.connect(self.close)
         footer.addWidget(self.lbl_footer_status, stretch=1)
+        footer.addWidget(self.btn_compress_now)
         footer.addWidget(btn_close)
         root.addLayout(footer)
 
+        self._refresh_file_combo()
         self._open_documents()
         self._start_analysis()
         self._load_current_page(reset_view=True)
 
     # ------------------------------------------------------------------
-    # Tab Builders
+    # Header & Tab Builders
     # ------------------------------------------------------------------
+
+    def _build_file_switcher_bar(self) -> QHBoxLayout:
+        hl = QHBoxLayout()
+        hl.setSpacing(6)
+
+        lbl_file = QLabel("PDF:")
+        set_tooltip(lbl_file, INSPECTOR_TOOLTIPS["combo_file"])
+        hl.addWidget(lbl_file)
+
+        self.btn_prev_file = QPushButton("◀")
+        self.btn_prev_file.setFixedWidth(28)
+        self.btn_prev_file.setFixedHeight(26)
+        set_tooltip(self.btn_prev_file, INSPECTOR_TOOLTIPS["btn_prev_file"])
+        self.btn_prev_file.clicked.connect(lambda: self._step_file(-1))
+        hl.addWidget(self.btn_prev_file)
+
+        self.combo_file = QComboBox()
+        _make_combo_compact(self.combo_file, min_chars=14)
+        set_tooltip(self.combo_file, INSPECTOR_TOOLTIPS["combo_file"])
+        self.combo_file.currentIndexChanged.connect(self._on_file_combo_changed)
+        hl.addWidget(self.combo_file, stretch=1)
+
+        self.btn_next_file = QPushButton("▶")
+        self.btn_next_file.setFixedWidth(28)
+        self.btn_next_file.setFixedHeight(26)
+        set_tooltip(self.btn_next_file, INSPECTOR_TOOLTIPS["btn_next_file"])
+        self.btn_next_file.clicked.connect(lambda: self._step_file(1))
+        hl.addWidget(self.btn_next_file)
+
+        self.btn_open_pdf = QPushButton("Open PDF...")
+        self.btn_open_pdf.setFixedHeight(26)
+        set_tooltip(self.btn_open_pdf, INSPECTOR_TOOLTIPS["btn_open_pdf"])
+        self.btn_open_pdf.clicked.connect(self._on_open_pdf_clicked)
+        hl.addWidget(self.btn_open_pdf)
+
+        self.btn_live_settings = QPushButton("Live Settings ▸")
+        self.btn_live_settings.setCheckable(True)
+        self.btn_live_settings.setChecked(False)
+        self.btn_live_settings.setFixedHeight(26)
+        set_tooltip(self.btn_live_settings, INSPECTOR_TOOLTIPS["btn_live_settings"])
+        self.btn_live_settings.toggled.connect(self._on_live_drawer_toggled)
+        hl.addWidget(self.btn_live_settings)
+        return hl
 
     def _build_estimate_bar(self) -> QFrame:
         bar = QFrame()
         bar.setObjectName("EstimateBar")
         hl = QHBoxLayout(bar)
         hl.setContentsMargins(10, 6, 10, 6)
-        hl.setSpacing(10)
+        hl.setSpacing(8)
 
         text_col = QVBoxLayout()
         text_col.setContentsMargins(0, 0, 0, 0)
@@ -634,6 +1470,15 @@ class InspectorDialog(QDialog):
 
         hl.addLayout(text_col, stretch=1)
 
+        self.combo_estimate_mode = QComboBox()
+        self.combo_estimate_mode.addItem("Fast (5p)", "fast")
+        self.combo_estimate_mode.addItem("Balanced (12p)", "balanced")
+        self.combo_estimate_mode.addItem("Exact (All)", "exact")
+        set_tooltip(self.combo_estimate_mode, INSPECTOR_TOOLTIPS["combo_estimate_mode"])
+        set_combo_item_tooltips(self.combo_estimate_mode, ESTIMATE_MODE_ITEM_TOOLTIPS)
+        self.combo_estimate_mode.setFixedWidth(122)
+        hl.addWidget(self.combo_estimate_mode)
+
         self.btn_estimate = QPushButton("Estimate Output Size")
         self.btn_estimate.setObjectName("PrimaryButton")
         set_tooltip(self.btn_estimate, INSPECTOR_TOOLTIPS["btn_estimate"])
@@ -646,9 +1491,11 @@ class InspectorDialog(QDialog):
         lay = QVBoxLayout(w)
         lay.setSpacing(6)
 
-        # Navigation & Zoom toolbar
+        # Row 1: Navigation, Zoom, View Mode, Diff Gain, Render DPI, OCR Overlay, Pin A, Hold Original
         bar1 = QHBoxLayout()
+        bar1.setSpacing(5)
         self.btn_prev = QPushButton("◀ Prev")
+        self.btn_prev.setFixedHeight(26)
         set_tooltip(self.btn_prev, INSPECTOR_TOOLTIPS["btn_prev"])
         self.spin_page = QSpinBox()
         self.spin_page.setMinimum(1)
@@ -657,17 +1504,18 @@ class InspectorDialog(QDialog):
         self.lbl_total_pages = QLabel("/ 1")
         set_tooltip(self.lbl_total_pages, INSPECTOR_TOOLTIPS["spin_page"])
         self.btn_next = QPushButton("Next ▶")
+        self.btn_next.setFixedHeight(26)
         set_tooltip(self.btn_next, INSPECTOR_TOOLTIPS["btn_next"])
 
-        self.btn_prev.clicked.connect(lambda: self.spin_page.setValue(max(1, self.spin_page.value() - 1)))
-        self.btn_next.clicked.connect(lambda: self.spin_page.setValue(min(self.spin_page.maximum(), self.spin_page.value() + 1)))
-        self.spin_page.valueChanged.connect(lambda _: self._load_current_page(reset_view=False))
+        self.btn_prev.clicked.connect(lambda: self._step_filtered_page(-1))
+        self.btn_next.clicked.connect(lambda: self._step_filtered_page(1))
+        self.spin_page.valueChanged.connect(self._on_page_spin_changed)
 
         bar1.addWidget(self.btn_prev)
         bar1.addWidget(self.spin_page)
         bar1.addWidget(self.lbl_total_pages)
         bar1.addWidget(self.btn_next)
-        bar1.addSpacing(12)
+        bar1.addSpacing(6)
 
         zoom_specs = (
             ("Fit", None, "zoom_fit"),
@@ -685,28 +1533,90 @@ class InspectorDialog(QDialog):
                 b.clicked.connect(lambda _=False, val=z: self.canvas.set_zoom_factor(val))
             bar1.addWidget(b)
 
-        bar1.addSpacing(12)
-        self.btn_view_mode = QPushButton("View: Split Curtain")
-        self.btn_view_mode.setCheckable(True)
-        self.btn_view_mode.setChecked(True)
-        set_tooltip(self.btn_view_mode, INSPECTOR_TOOLTIPS["view_split"])
-        self.btn_view_mode.toggled.connect(self._on_view_mode_toggled)
-        bar1.addWidget(self.btn_view_mode)
+        bar1.addSpacing(6)
+        self.combo_view_mode = QComboBox()
+        self.combo_view_mode.addItem("Split Curtain", "split")
+        self.combo_view_mode.addItem("Side-by-Side", "side_by_side")
+        self.combo_view_mode.addItem("Diff Heatmap", "diff")
+        set_tooltip(self.combo_view_mode, INSPECTOR_TOOLTIPS["combo_view_mode"])
+        set_combo_item_tooltips(self.combo_view_mode, VIEW_MODE_ITEM_TOOLTIPS)
+        self.combo_view_mode.currentIndexChanged.connect(self._on_view_mode_changed)
+        bar1.addWidget(self.combo_view_mode)
+
+        self.combo_diff_gain = QComboBox()
+        self.combo_diff_gain.addItem("1×", 1)
+        self.combo_diff_gain.addItem("4×", 4)
+        self.combo_diff_gain.addItem("10×", 10)
+        self.combo_diff_gain.setCurrentIndex(1)
+        self.combo_diff_gain.setFixedWidth(56)
+        set_tooltip(self.combo_diff_gain, INSPECTOR_TOOLTIPS["combo_diff_gain"])
+        set_combo_item_tooltips(self.combo_diff_gain, DIFF_GAIN_ITEM_TOOLTIPS)
+        self.combo_diff_gain.currentIndexChanged.connect(self._on_diff_gain_changed)
+        self.combo_diff_gain.setVisible(False)
+        bar1.addWidget(self.combo_diff_gain)
+
+        self.combo_render_dpi = QComboBox()
+        self.combo_render_dpi.addItem("Auto DPI", 0)
+        self.combo_render_dpi.addItem("150 DPI", 150)
+        self.combo_render_dpi.addItem("225 DPI", 225)
+        self.combo_render_dpi.addItem("300 DPI", 300)
+        set_tooltip(self.combo_render_dpi, INSPECTOR_TOOLTIPS["combo_render_dpi"])
+        set_combo_item_tooltips(self.combo_render_dpi, RENDER_DPI_ITEM_TOOLTIPS)
+        self.combo_render_dpi.currentIndexChanged.connect(lambda _: self._load_current_page(reset_view=False))
+        bar1.addWidget(self.combo_render_dpi)
+
+        self.btn_ocr_overlay = QPushButton("OCR")
+        self.btn_ocr_overlay.setCheckable(True)
+        self.btn_ocr_overlay.setFixedHeight(26)
+        set_tooltip(self.btn_ocr_overlay, INSPECTOR_TOOLTIPS["btn_ocr_overlay"])
+        self.btn_ocr_overlay.toggled.connect(self._on_ocr_overlay_toggled)
+        bar1.addWidget(self.btn_ocr_overlay)
+
+        self.btn_pin_baseline = QPushButton("Pin A")
+        self.btn_pin_baseline.setCheckable(True)
+        self.btn_pin_baseline.setFixedHeight(26)
+        set_tooltip(self.btn_pin_baseline, INSPECTOR_TOOLTIPS["btn_pin_baseline"])
+        self.btn_pin_baseline.toggled.connect(self._on_pin_baseline_toggled)
+        bar1.addWidget(self.btn_pin_baseline)
+
+        self.btn_hold_orig = QPushButton("Hold Orig")
+        self.btn_hold_orig.setFixedHeight(26)
+        set_tooltip(self.btn_hold_orig, INSPECTOR_TOOLTIPS["btn_hold_orig"])
+        self.btn_hold_orig.pressed.connect(lambda: self.canvas.set_hold_original(True))
+        self.btn_hold_orig.released.connect(lambda: self.canvas.set_hold_original(False))
+        bar1.addWidget(self.btn_hold_orig)
         bar1.addStretch()
 
         lay.addLayout(bar1)
 
-        # Classification badge + Per-Page Override + Quick Single-Page Preview bar
+        # Row 2: Classification + Page Metrics + Page Filter + Per-Page Override + Bulk/Clear + Auto-Preview + Preview
         bar2 = QHBoxLayout()
+        bar2.setSpacing(6)
         self.lbl_page_badge = QLabel("Classifying...")
         self.lbl_page_badge.setObjectName("BadgeLabel")
 
-        self.lbl_cls_caption = QLabel("Classification:")
+        self.lbl_cls_caption = QLabel("Class:")
         bar2.addWidget(self.lbl_cls_caption)
         bar2.addWidget(self.lbl_page_badge)
-        bar2.addSpacing(10)
 
-        lbl_ov = QLabel("Per-Page Override:")
+        self.lbl_page_metrics = QLabel("")
+        self.lbl_page_metrics.setObjectName("MutedLabel")
+        set_tooltip(self.lbl_page_metrics, INSPECTOR_TOOLTIPS["lbl_page_metrics"])
+        bar2.addWidget(self.lbl_page_metrics)
+        bar2.addSpacing(4)
+
+        lbl_filt = QLabel("Filter:")
+        set_tooltip(lbl_filt, INSPECTOR_TOOLTIPS["combo_page_filter"])
+        bar2.addWidget(lbl_filt)
+        self.combo_page_filter = QComboBox()
+        self._init_page_filter_items()
+        set_tooltip(self.combo_page_filter, INSPECTOR_TOOLTIPS["combo_page_filter"])
+        set_combo_item_tooltips(self.combo_page_filter, PAGE_FILTER_ITEM_TOOLTIPS)
+        self.combo_page_filter.currentIndexChanged.connect(self._on_page_filter_changed)
+        bar2.addWidget(self.combo_page_filter)
+        bar2.addSpacing(4)
+
+        lbl_ov = QLabel("Override:")
         set_tooltip(lbl_ov, INSPECTOR_TOOLTIPS["combo_override"])
         bar2.addWidget(lbl_ov)
         self.combo_override = QComboBox()
@@ -720,10 +1630,29 @@ class InspectorDialog(QDialog):
         set_combo_item_tooltips(self.combo_override, OVERRIDE_ITEM_TOOLTIPS)
         self.combo_override.currentIndexChanged.connect(self._on_override_changed)
         bar2.addWidget(self.combo_override)
+
+        self.btn_bulk_override = QPushButton("Range...")
+        self.btn_bulk_override.setFixedHeight(26)
+        set_tooltip(self.btn_bulk_override, INSPECTOR_TOOLTIPS["btn_bulk_override"])
+        self.btn_bulk_override.clicked.connect(self._on_bulk_override_clicked)
+        bar2.addWidget(self.btn_bulk_override)
+
+        self.btn_clear_overrides = QPushButton("Clear")
+        self.btn_clear_overrides.setFixedHeight(26)
+        set_tooltip(self.btn_clear_overrides, INSPECTOR_TOOLTIPS["btn_clear_overrides"])
+        self.btn_clear_overrides.clicked.connect(self._on_clear_overrides_clicked)
+        bar2.addWidget(self.btn_clear_overrides)
+
         bar2.addStretch()
 
-        self.btn_quick_preview = QPushButton("Quick Single-Page Preview")
+        self.chk_auto_preview = QCheckBox("Auto Preview")
+        self.chk_auto_preview.setChecked(True)
+        set_tooltip(self.chk_auto_preview, INSPECTOR_TOOLTIPS["chk_auto_preview"])
+        bar2.addWidget(self.chk_auto_preview)
+
+        self.btn_quick_preview = QPushButton("Preview Page")
         self.btn_quick_preview.setObjectName("PrimaryButton")
+        self.btn_quick_preview.setFixedHeight(26)
         set_tooltip(self.btn_quick_preview, INSPECTOR_TOOLTIPS["btn_quick_preview"])
         self.btn_quick_preview.clicked.connect(self._run_quick_preview)
         bar2.addWidget(self.btn_quick_preview)
@@ -731,9 +1660,12 @@ class InspectorDialog(QDialog):
         lay.addLayout(bar2)
 
         self.canvas = VisualCompareCanvas()
+        self.canvas.zoom_changed.connect(self._on_canvas_zoom_changed)
         lay.addWidget(self.canvas, stretch=1)
 
-        self.lbl_preview_info = QLabel("Tip: Drag the blue curtain handle left/right to compare, drag image to pan, Ctrl+Scroll to zoom.")
+        self.lbl_preview_info = QLabel(
+            "Tip: Drag curtain handle to compare, drag to pan, Ctrl+Scroll to zoom, Space to peek original, ←/→ for pages, R to preview."
+        )
         self.lbl_preview_info.setObjectName("MutedLabel")
         lay.addWidget(self.lbl_preview_info)
         return w
@@ -743,7 +1675,6 @@ class InspectorDialog(QDialog):
         lay = QVBoxLayout(w)
         lay.setSpacing(10)
 
-        # Hint banner
         self.hint_frame = QFrame()
         self.hint_frame.setObjectName("NoticeBanner")
         set_tooltip(self.hint_frame, INSPECTOR_TOOLTIPS["hint_banner"])
@@ -754,11 +1685,9 @@ class InspectorDialog(QDialog):
         hl.addWidget(self.lbl_hint)
         lay.addWidget(self.hint_frame)
 
-        # Stacked Bar Chart
         self.chart = StackedBarChartWidget()
         lay.addWidget(self.chart)
 
-        # Breakdown Table
         self.bd_table = QTableWidget(len(BREAKDOWN_CATEGORIES) + 1, 5)
         self.bd_table.setToolTipDuration(TOOLTIP_PERSIST_MS)
         self.bd_table.viewport().setToolTipDuration(TOOLTIP_PERSIST_MS)
@@ -776,6 +1705,512 @@ class InspectorDialog(QDialog):
             hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
         lay.addWidget(self.bd_table, stretch=1)
         return w
+
+    # ------------------------------------------------------------------
+    # Live Sync API (Called by MainWindow)
+    # ------------------------------------------------------------------
+
+    def set_jobs(self, jobs: list[JobItem], active_job_id: str | None = None) -> None:
+        """Update the list of queued PDFs available in the Inspector's file switcher."""
+        self._jobs = list(jobs)
+        if not self._jobs:
+            self._jobs = [self.job]
+        self._refresh_file_combo()
+        if active_job_id and active_job_id != self.job.id:
+            for j in self._jobs:
+                if j.id == active_job_id:
+                    self.switch_job(j)
+                    return
+
+    def switch_job(self, job: JobItem) -> None:
+        """Switch the open Inspector to a different queued PDF without closing the window."""
+        if job.id == self.job.id and self._before_doc is not None:
+            return
+        self._cancel_active_workers()
+        self._auto_preview_timer.stop()
+        self._zoom_rerender_timer.stop()
+        self._generation += 1
+        self._preview_req_id += 1
+
+        self.job = job
+        if not any(j.id == job.id for j in self._jobs):
+            self._jobs.append(job)
+        self.overrides = dict(job.page_overrides)
+        self._classifications = {}
+        self._populate_initial_classifications(job)
+        self._before_bd = None
+        self._after_bd = None
+        self._last_estimate = None
+
+        self._close_preview_and_pinned_docs()
+        self._close_main_docs()
+
+        self.setWindowTitle(f"PDF Inspector — {Path(job.input_path).name}")
+        self.lbl_estimate_summary.setText(
+            "Output Size Estimate: Click 'Estimate Output Size' to project compressed size using sampled pages."
+        )
+        self.lbl_estimate_detail.setVisible(False)
+        self.lbl_hint.setText("Analyzing PDF object graph...")
+        self.chart.set_breakdowns(None, None)
+        self.btn_pin_baseline.blockSignals(True)
+        self.btn_pin_baseline.setChecked(False)
+        self.btn_pin_baseline.setText("Pin A")
+        self.btn_pin_baseline.blockSignals(False)
+
+        self._refresh_file_combo()
+        self._open_documents()
+        self.spin_page.blockSignals(True)
+        self.spin_page.setValue(1)
+        self.spin_page.blockSignals(False)
+        self._update_filter_counts()
+        self._start_analysis()
+        self._load_current_page(reset_view=True)
+        self.active_job_changed.emit(job.id)
+
+    def refresh_job_output(self, job: JobItem) -> None:
+        """Reload compressed After document and breakdown when compression finishes on the inspected PDF."""
+        if job.id != self.job.id:
+            self._refresh_file_combo()
+            return
+        self.job = job
+        if self._after_doc is not None:
+            try:
+                self._after_doc.close()
+            except Exception:
+                pass
+            self._after_doc = None
+        if self._preview_doc is not None:
+            try:
+                self._preview_doc.close()
+            except Exception:
+                pass
+            self._preview_doc = None
+            self._preview_page_index = -1
+
+        if job.output_path and Path(job.output_path).is_file():
+            try:
+                self._after_doc = fitz.open(job.output_path)
+            except Exception:
+                self._after_doc = None
+        if job.result and job.result.page_classifications:
+            for c in job.result.page_classifications:
+                self._classifications[c.page_index] = c
+        self._update_filter_counts()
+        self._start_analysis()
+        self._load_current_page(reset_view=False)
+        if job.result and job.result.compressed_size > 0:
+            self.lbl_footer_status.setText(
+                f"Compressed: {format_bytes(job.result.original_size)} -> "
+                f"{format_bytes(job.result.compressed_size)} ({job.result.savings_percent:.1f}% saved)"
+            )
+
+    def sync_settings_from_main(
+        self,
+        settings: CompressionSettings,
+        presets: list[Preset] | None = None,
+        tool_paths: ToolPaths | None = None,
+    ) -> None:
+        """Receive live settings updates from MainWindow's SettingsPanel."""
+        prev_halftone = self.settings.mono.halftone_protection
+        self.settings = settings.clone()
+        if tool_paths is not None:
+            self.tool_paths = tool_paths
+        if presets is not None:
+            self.live_drawer.set_presets(presets)
+        self.live_drawer.load_settings(self.settings)
+        self._on_settings_mutated(halftone_changed=(abs(prev_halftone - self.settings.mono.halftone_protection) > 1e-6))
+
+    def set_compress_busy(self, busy: bool) -> None:
+        self.btn_compress_now.setEnabled(not busy)
+        self.btn_compress_now.setText("Compressing..." if busy else "Compress This PDF")
+
+    # ------------------------------------------------------------------
+    # Internal Helpers & Event Handlers
+    # ------------------------------------------------------------------
+
+    def _populate_initial_classifications(self, job: JobItem) -> None:
+        if job.result and job.result.page_classifications:
+            for c in job.result.page_classifications:
+                self._classifications[c.page_index] = c
+
+    def _init_page_filter_items(self) -> None:
+        self._updating_filter_combo = True
+        try:
+            self.combo_page_filter.clear()
+            self.combo_page_filter.addItem("All", "all")
+            self.combo_page_filter.addItem("Mixed MRC", PageKind.MIXED_SCAN.value)
+            self.combo_page_filter.addItem("Color Photo", PageKind.COLOR_PHOTO.value)
+            self.combo_page_filter.addItem("Gray Photo", PageKind.GRAYSCALE_PHOTO.value)
+            self.combo_page_filter.addItem("1-Bit Text", PageKind.SCANNED_TEXT.value)
+            self.combo_page_filter.addItem("Vector", PageKind.BORN_DIGITAL.value)
+            self.combo_page_filter.addItem("Overridden", "overridden")
+        finally:
+            self._updating_filter_combo = False
+
+    def _update_filter_counts(self) -> None:
+        total = len(self._before_doc) if self._before_doc is not None else max(1, self.job.page_count)
+        counts: dict[str, int] = {
+            "all": total,
+            PageKind.MIXED_SCAN.value: 0,
+            PageKind.COLOR_PHOTO.value: 0,
+            PageKind.GRAYSCALE_PHOTO.value: 0,
+            PageKind.SCANNED_TEXT.value: 0,
+            PageKind.BORN_DIGITAL.value: 0,
+            "overridden": len(self.overrides),
+        }
+        for cls in self._classifications.values():
+            key = cls.kind.value
+            if key in counts:
+                counts[key] += 1
+        labels = {
+            "all": f"All ({counts['all']})",
+            PageKind.MIXED_SCAN.value: f"Mixed MRC ({counts[PageKind.MIXED_SCAN.value]})",
+            PageKind.COLOR_PHOTO.value: f"Color Photo ({counts[PageKind.COLOR_PHOTO.value]})",
+            PageKind.GRAYSCALE_PHOTO.value: f"Gray Photo ({counts[PageKind.GRAYSCALE_PHOTO.value]})",
+            PageKind.SCANNED_TEXT.value: f"1-Bit Text ({counts[PageKind.SCANNED_TEXT.value]})",
+            PageKind.BORN_DIGITAL.value: f"Vector ({counts[PageKind.BORN_DIGITAL.value]})",
+            "overridden": f"Overridden ({counts['overridden']})",
+        }
+        self._updating_filter_combo = True
+        try:
+            for i in range(self.combo_page_filter.count()):
+                key = str(self.combo_page_filter.itemData(i))
+                if key in labels:
+                    self.combo_page_filter.setItemText(i, labels[key])
+        finally:
+            self._updating_filter_combo = False
+        self.btn_clear_overrides.setEnabled(bool(self.overrides))
+
+    def _matching_pages_for_filter(self) -> list[int]:
+        total = len(self._before_doc) if self._before_doc is not None else 1
+        filt = str(self.combo_page_filter.currentData() or "all")
+        if filt == "all":
+            return list(range(total))
+        if filt == "overridden":
+            return sorted(p for p in self.overrides if 0 <= p < total)
+        return sorted(
+            p for p, cls in self._classifications.items() if 0 <= p < total and cls.kind.value == filt
+        )
+
+    def _on_page_filter_changed(self) -> None:
+        if self._updating_filter_combo:
+            return
+        pages = self._matching_pages_for_filter()
+        if not pages:
+            self.lbl_preview_info.setText("No classified pages match that filter yet.")
+            return
+        cur = self.spin_page.value() - 1
+        if cur not in pages:
+            self.spin_page.setValue(pages[0] + 1)
+
+    def _step_filtered_page(self, delta: int) -> None:
+        pages = self._matching_pages_for_filter()
+        if not pages:
+            return
+        cur = self.spin_page.value() - 1
+        if delta > 0:
+            nxt = next((p for p in pages if p > cur), pages[-1])
+        else:
+            nxt = next((p for p in reversed(pages) if p < cur), pages[0])
+        self.spin_page.setValue(nxt + 1)
+
+    def _refresh_file_combo(self) -> None:
+        self._updating_file_combo = True
+        try:
+            self.combo_file.clear()
+            sel_idx = 0
+            for idx, j in enumerate(self._jobs):
+                name = Path(j.input_path).name
+                pg_txt = f" ({j.page_count}p)" if j.page_count else ""
+                self.combo_file.addItem(f"{name}{pg_txt}", j.id)
+                self.combo_file.setItemData(
+                    idx,
+                    format_tooltip(name, str(j.input_path)),
+                    Qt.ItemDataRole.ToolTipRole,
+                )
+                if j.id == self.job.id:
+                    sel_idx = idx
+            _make_combo_compact(self.combo_file, min_chars=14)
+            self.combo_file.setCurrentIndex(sel_idx)
+            multi = len(self._jobs) > 1
+            self.btn_prev_file.setEnabled(multi)
+            self.btn_next_file.setEnabled(multi)
+        finally:
+            self._updating_file_combo = False
+
+    def _on_file_combo_changed(self) -> None:
+        if self._updating_file_combo:
+            return
+        jid = self.combo_file.currentData()
+        if not jid or jid == self.job.id:
+            return
+        for j in self._jobs:
+            if j.id == jid:
+                self.switch_job(j)
+                return
+
+    def _step_file(self, delta: int) -> None:
+        if len(self._jobs) <= 1:
+            return
+        cur = self.combo_file.currentIndex()
+        nxt = (cur + delta) % len(self._jobs)
+        self.combo_file.setCurrentIndex(nxt)
+
+    def _on_open_pdf_clicked(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Open PDF in Inspector", "", "PDF Files (*.pdf)")
+        if path:
+            self.open_pdf_requested.emit(path)
+
+    def _on_live_drawer_toggled(self, checked: bool) -> None:
+        self.live_drawer.setVisible(checked)
+        self.btn_live_settings.setText("Live Settings ◂" if checked else "Live Settings ▸")
+
+    def _on_drawer_settings_edited(self, new_settings: CompressionSettings) -> None:
+        prev_halftone = self.settings.mono.halftone_protection
+        self.settings = new_settings.clone()
+        self.settings_edited.emit(self.settings.clone())
+        self._on_settings_mutated(
+            halftone_changed=(abs(prev_halftone - self.settings.mono.halftone_protection) > 1e-6)
+        )
+
+    def _on_settings_mutated(self, *, halftone_changed: bool = False) -> None:
+        idx = self.spin_page.value() - 1
+        if halftone_changed:
+            self._classifications.clear()
+        self._update_page_badge(idx)
+        self._update_filter_counts()
+
+        if self._last_estimate is not None and not (
+            self._estimate_worker and self._estimate_worker.isRunning()
+        ):
+            self.lbl_estimate_detail.setText(
+                "Settings changed — click 'Estimate Output Size' to refresh."
+            )
+            self.lbl_estimate_detail.setVisible(True)
+
+        if self.chk_auto_preview.isChecked():
+            self.lbl_preview_info.setText("Settings changed — updating preview...")
+            self._auto_preview_timer.start()
+        else:
+            self.lbl_preview_info.setText(
+                "Settings changed — click 'Preview Page' (or press R) to refresh preview."
+            )
+
+    def _on_page_spin_changed(self, _val: int) -> None:
+        # Unpin Baseline A when changing pages so we never compare two different pages
+        if self.btn_pin_baseline.isChecked():
+            self.btn_pin_baseline.setChecked(False)
+        self._load_current_page(reset_view=False)
+        if self.chk_auto_preview.isChecked() and self._after_doc is None:
+            self._auto_preview_timer.start()
+
+    def _on_view_mode_changed(self) -> None:
+        mode = str(self.combo_view_mode.currentData() or "split")
+        self.canvas.set_view_mode(mode)
+        self.combo_diff_gain.setVisible(mode == "diff")
+
+    def _on_diff_gain_changed(self) -> None:
+        gain = int(self.combo_diff_gain.currentData() or 4)
+        self.canvas.set_diff_gain(gain)
+
+    def _on_ocr_overlay_toggled(self, checked: bool) -> None:
+        self.canvas.set_ocr_overlay(checked)
+        if checked:
+            self._load_current_page(reset_view=False)
+
+    def _on_pin_baseline_toggled(self, checked: bool) -> None:
+        if checked:
+            src_doc = None
+            src_page = 0
+            idx = self.spin_page.value() - 1
+            if self._preview_doc is not None and self._preview_page_index == idx:
+                src_doc = self._preview_doc
+                src_page = 0
+            elif self._after_doc is not None and idx < len(self._after_doc):
+                src_doc = self._after_doc
+                src_page = idx
+            if src_doc is None:
+                self.btn_pin_baseline.blockSignals(True)
+                self.btn_pin_baseline.setChecked(False)
+                self.btn_pin_baseline.blockSignals(False)
+                self.lbl_preview_info.setText("Run a preview first before pinning Baseline A.")
+                return
+            # Copy single page into standalone in-memory PDF so future previews don't overwrite it
+            one = fitz.open()
+            one.insert_pdf(src_doc, from_page=src_page, to_page=src_page)
+            if self._pinned_doc is not None:
+                try:
+                    self._pinned_doc.close()
+                except Exception:
+                    pass
+            self._pinned_doc = one
+            self._pinned_page_index = idx
+            eng_val = getattr(self.settings.engine, "value", str(self.settings.engine))
+            self._pinned_desc = f"BASELINE A ({eng_val}, Q{self.settings.images.quality})"
+            self.btn_pin_baseline.setText("Unpin A")
+            self.lbl_preview_info.setText(
+                f"Pinned Baseline A on page {idx + 1}. Tweak settings to compare A vs. B!"
+            )
+            self._load_current_page(reset_view=False)
+        else:
+            if self._pinned_doc is not None:
+                try:
+                    self._pinned_doc.close()
+                except Exception:
+                    pass
+                self._pinned_doc = None
+            self._pinned_page_index = -1
+            self._pinned_desc = ""
+            self.btn_pin_baseline.setText("Pin A")
+            self._load_current_page(reset_view=False)
+
+    def _effective_render_dpi(self) -> int:
+        chosen = int(self.combo_render_dpi.currentData() or 0)
+        if chosen > 0:
+            return chosen
+        if self.canvas.is_fit_mode:
+            return 150
+        z = self.canvas.zoom_factor
+        if z >= 2.4:
+            return 300
+        if z >= 1.45:
+            return 225
+        return 150
+
+    def _on_canvas_zoom_changed(self, _scale: float) -> None:
+        if int(self.combo_render_dpi.currentData() or 0) == 0:
+            if self._effective_render_dpi() != self._last_render_dpi:
+                self._zoom_rerender_timer.start()
+
+    def _maybe_rerender_for_zoom(self) -> None:
+        if self._effective_render_dpi() != self._last_render_dpi:
+            self._load_current_page(reset_view=False)
+
+    def _on_bulk_override_clicked(self) -> None:
+        if not self._before_doc:
+            return
+        total = len(self._before_doc)
+        idx = self.spin_page.value() - 1
+        ov = self.combo_override.currentData() or PageOverride.AUTO
+        ov_label = self.combo_override.currentText()
+        cls = self._classifications.get(idx)
+        cls_name = cls.kind.value.replace("_", " ").title() if cls else "this type"
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Apply Per-Page Override in Bulk")
+        v = QVBoxLayout(dlg)
+        v.addWidget(QLabel(f"Apply override '{ov_label}' to:"))
+
+        rb_range = QRadioButton(f"Page range (1–{total}, e.g. 1, 4-12, {total}):")
+        rb_range.setChecked(True)
+        edit_range = QLineEdit(f"{idx + 1}")
+        edit_range.setPlaceholderText("e.g. 1, 4-12, 84")
+        v.addWidget(rb_range)
+        v.addWidget(edit_range)
+
+        rb_kind = QRadioButton(f"All classified '{cls_name}' pages")
+        rb_kind.setEnabled(cls is not None)
+        v.addWidget(rb_kind)
+
+        rb_all = QRadioButton(f"All {total} pages in this PDF")
+        v.addWidget(rb_all)
+
+        btns = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        btns.accepted.connect(dlg.accept)
+        btns.rejected.connect(dlg.reject)
+        v.addWidget(btns)
+
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        targets: list[int] = []
+        if rb_range.isChecked():
+            targets = parse_page_range_text(edit_range.text(), total)
+            if not targets:
+                QMessageBox.warning(self, "Invalid Page Range", "No valid page numbers were found in that range.")
+                return
+        elif rb_kind.isChecked() and cls is not None:
+            targets = [p for p, c in self._classifications.items() if c.kind == cls.kind]
+        elif rb_all.isChecked():
+            targets = list(range(total))
+
+        for p in targets:
+            if ov == PageOverride.AUTO:
+                self.overrides.pop(p, None)
+            else:
+                self.overrides[p] = ov
+
+        self.job.page_overrides = dict(self.overrides)
+        self.overrides_updated.emit(self.job.id, dict(self.overrides))
+        self._update_filter_counts()
+        self._update_page_badge(idx)
+        self.lbl_preview_info.setText(
+            f"Applied '{ov_label}' to {len(targets)} page(s). Total overrides: {len(self.overrides)}."
+        )
+        if self.chk_auto_preview.isChecked() and idx in targets:
+            self._auto_preview_timer.start()
+
+    def _on_clear_overrides_clicked(self) -> None:
+        if not self.overrides:
+            return
+        self.overrides.clear()
+        self.job.page_overrides = {}
+        self.overrides_updated.emit(self.job.id, {})
+        self._update_filter_counts()
+        self._load_current_page(reset_view=False)
+        self.lbl_preview_info.setText("Cleared all per-page overrides for this PDF.")
+        if self.chk_auto_preview.isChecked():
+            self._auto_preview_timer.start()
+
+    # ------------------------------------------------------------------
+    # Keyboard Shortcuts
+    # ------------------------------------------------------------------
+
+    def _focus_in_text_widget(self) -> bool:
+        fw = QApplication.focusWidget()
+        return isinstance(fw, (QLineEdit, QSpinBox, QDoubleSpinBox))
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if not self._focus_in_text_widget():
+            key = event.key()
+            if key == Qt.Key.Key_Space and not event.isAutoRepeat():
+                self.canvas.set_hold_original(True)
+                event.accept()
+                return
+            if key in (Qt.Key.Key_Left, Qt.Key.Key_PageUp):
+                self._step_filtered_page(-1)
+                event.accept()
+                return
+            if key in (Qt.Key.Key_Right, Qt.Key.Key_PageDown):
+                self._step_filtered_page(1)
+                event.accept()
+                return
+            if key in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
+                self.canvas.set_zoom_factor(self.canvas._effective_scale() * 1.25)
+                event.accept()
+                return
+            if key == Qt.Key.Key_Minus:
+                self.canvas.set_zoom_factor(self.canvas._effective_scale() / 1.25)
+                event.accept()
+                return
+            if key == Qt.Key.Key_0:
+                self.canvas.set_zoom_fit()
+                event.accept()
+                return
+            if key == Qt.Key.Key_R:
+                self._run_quick_preview()
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event: QKeyEvent) -> None:
+        if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
+            self.canvas.set_hold_original(False)
+            event.accept()
+            return
+        super().keyReleaseEvent(event)
 
     # ------------------------------------------------------------------
     # Documents, Analysis & Rendering
@@ -800,7 +2235,9 @@ class InspectorDialog(QDialog):
                 self._after_doc = None
 
     def _start_analysis(self) -> None:
+        gen = self._generation
         self._analyze_worker = _AnalyzeWorker(
+            gen,
             self.job.input_path,
             self.job.output_path,
             self.job.password,
@@ -809,7 +2246,9 @@ class InspectorDialog(QDialog):
         self._analyze_worker.finished_analysis.connect(self._on_analysis_done)
         self._analyze_worker.start()
 
-    def _on_analysis_done(self, before: SizeBreakdown, after: SizeBreakdown | None) -> None:
+    def _on_analysis_done(self, generation: int, before: SizeBreakdown, after: SizeBreakdown | None) -> None:
+        if generation != self._generation:
+            return
         self._before_bd = before
         self._after_bd = after
         self.job.before_breakdown = before
@@ -824,6 +2263,7 @@ class InspectorDialog(QDialog):
             self.lbl_hint.setText(f"Optimization Hint: {before.recommendation}")
 
         self._refresh_breakdown_view()
+        self._update_filter_counts()
         self._update_page_badge(self.spin_page.value() - 1)
 
     def _refresh_breakdown_view(self) -> None:
@@ -894,7 +2334,6 @@ class InspectorDialog(QDialog):
                 cell.setToolTip(row_tip)
                 self.bd_table.setItem(row, col_idx, cell)
 
-        # Total row
         r_tot = len(BREAKDOWN_CATEGORIES)
         tot_tip = build_breakdown_total_tooltip(before, after, est if is_estimated_view else None)
         t0 = QTableWidgetItem("Total File Size")
@@ -904,7 +2343,10 @@ class InspectorDialog(QDialog):
             diff = after.file_size - before.file_size
             pct = (diff / max(1, before.file_size)) * 100.0
             if is_estimated_view and est is not None and not est.exact:
-                tot_after_txt = f"~{format_bytes(est.estimated_bytes)} ({format_bytes(est.low_bytes)}–{format_bytes(est.high_bytes)})"
+                tot_after_txt = (
+                    f"~{format_bytes(est.estimated_bytes)} "
+                    f"({format_bytes(est.low_bytes)}–{format_bytes(est.high_bytes)})"
+                )
                 tot_delta_txt = f"~{format_bytes(diff)} ({pct:+.1f}%)"
             else:
                 tot_after_txt = format_bytes(after.file_size)
@@ -927,16 +2369,47 @@ class InspectorDialog(QDialog):
         if idx < 0 or idx >= len(self._before_doc):
             return
 
-        before_pm = _render_fitz_page_to_pixmap(self._before_doc, idx, dpi=150)
+        dpi = self._effective_render_dpi()
+        self._last_render_dpi = dpi
+
+        use_pinned = (
+            self.btn_pin_baseline.isChecked()
+            and self._pinned_doc is not None
+            and self._pinned_page_index == idx
+        )
+        if use_pinned:
+            assert self._pinned_doc is not None
+            before_pm = _render_fitz_page_to_pixmap(self._pinned_doc, 0, dpi=dpi)
+            before_label = self._pinned_desc or "BASELINE A (Pinned)"
+            after_label = "AFTER (New B)"
+            before_ocr = _extract_ocr_word_boxes(self._pinned_doc, 0) if self.btn_ocr_overlay.isChecked() else []
+        else:
+            before_pm = _render_fitz_page_to_pixmap(self._before_doc, idx, dpi=dpi)
+            before_label = "BEFORE (Original)"
+            after_label = "AFTER (Compressed)"
+            before_ocr = _extract_ocr_word_boxes(self._before_doc, idx) if self.btn_ocr_overlay.isChecked() else []
+
         after_pm = None
+        after_ocr: list[tuple[float, float, float, float]] = []
         if self._preview_doc is not None and self._preview_page_index == idx:
-            after_pm = _render_fitz_page_to_pixmap(self._preview_doc, 0, dpi=150)
+            after_pm = _render_fitz_page_to_pixmap(self._preview_doc, 0, dpi=dpi)
+            if self.btn_ocr_overlay.isChecked():
+                after_ocr = _extract_ocr_word_boxes(self._preview_doc, 0)
         elif self._after_doc is not None and idx < len(self._after_doc):
-            after_pm = _render_fitz_page_to_pixmap(self._after_doc, idx, dpi=150)
+            after_pm = _render_fitz_page_to_pixmap(self._after_doc, idx, dpi=dpi)
+            if self.btn_ocr_overlay.isChecked():
+                after_ocr = _extract_ocr_word_boxes(self._after_doc, idx)
 
-        self.canvas.set_images(before_pm, after_pm, reset_view=reset_view)
+        self.canvas.set_images(
+            before_pm,
+            after_pm,
+            reset_view=reset_view,
+            before_label=before_label,
+            after_label=after_label,
+            before_ocr_boxes=before_ocr,
+            after_ocr_boxes=after_ocr,
+        )
 
-        # Sync override combo without firing change signal
         ov = self.overrides.get(idx, PageOverride.AUTO)
         self.combo_override.blockSignals(True)
         for i in range(self.combo_override.count()):
@@ -971,8 +2444,19 @@ class InspectorDialog(QDialog):
             cls_tip = build_page_classification_tooltip(cls)
             set_tooltip(self.lbl_page_badge, cls_tip)
             set_tooltip(self.lbl_cls_caption, cls_tip)
+
+            parts: list[str] = []
+            if cls.effective_dpi > 0:
+                parts.append(f"{cls.effective_dpi:.0f} DPI")
+            parts.append(f"Color {cls.color_ratio * 100:.0f}%")
+            if cls.image_count > 0:
+                parts.append(f"{cls.image_count} img")
+            if cls.has_ocr_text:
+                parts.append("OCR")
+            self.lbl_page_metrics.setText(" • ".join(parts))
         else:
             self.lbl_page_badge.setText("Unknown")
+            self.lbl_page_metrics.setText("")
             unknown_tip = format_tooltip(
                 "Page Classification Unavailable",
                 "Could not classify this page (the PDF may be encrypted or unreadable).",
@@ -990,11 +2474,16 @@ class InspectorDialog(QDialog):
         self.job.page_overrides = dict(self.overrides)
         self.overrides_updated.emit(self.job.id, dict(self.overrides))
         self._update_page_badge(idx)
-        if self._last_estimate is not None and not (self._estimate_worker and self._estimate_worker.isRunning()):
+        self._update_filter_counts()
+        if self._last_estimate is not None and not (
+            self._estimate_worker and self._estimate_worker.isRunning()
+        ):
             self.lbl_estimate_detail.setText(
                 "Per-page overrides changed — click 'Estimate Output Size' to refresh."
             )
             self.lbl_estimate_detail.setVisible(True)
+        if self.chk_auto_preview.isChecked():
+            self._auto_preview_timer.start()
 
     def _on_estimate_clicked(self) -> None:
         if self._estimate_worker and self._estimate_worker.isRunning():
@@ -1016,19 +2505,28 @@ class InspectorDialog(QDialog):
         est_settings = self.settings.clone()
         est_settings.page_overrides = dict(self.overrides)
 
+        mode = str(self.combo_estimate_mode.currentData() or "fast")
+        max_samples = 12 if mode == "balanced" else 5
+        force_exact = mode == "exact"
+
         self._estimate_worker = _EstimateWorker(
+            generation=self._generation,
             input_path=self.job.input_path,
             settings=est_settings,
             tool_paths=self.tool_paths,
             password=self.job.password,
             existing_classifications=dict(self._classifications),
+            max_sample_pages=max_samples,
+            force_exact=force_exact,
         )
         self._estimate_worker.progress_updated.connect(self._on_estimate_progress)
         self._estimate_worker.estimate_ready.connect(self._on_estimate_ready)
         self._estimate_worker.finished.connect(self._on_estimate_thread_finished)
         self._estimate_worker.start()
 
-    def _on_estimate_progress(self, frac: float, msg: str) -> None:
+    def _on_estimate_progress(self, generation: int, frac: float, msg: str) -> None:
+        if generation != self._generation:
+            return
         pct = int(round(max(0.0, min(1.0, frac)) * 100))
         self.lbl_estimate_summary.setText(f"Estimating ({pct}%): {msg}")
 
@@ -1049,7 +2547,9 @@ class InspectorDialog(QDialog):
                 "Estimate cancelled — click 'Estimate Output Size' to run again."
             )
 
-    def _on_estimate_ready(self, est: SizeEstimate | None, err: str) -> None:
+    def _on_estimate_ready(self, generation: int, est: SizeEstimate | None, err: str) -> None:
+        if generation != self._generation:
+            return
         self._reset_estimate_button()
         if err or est is None:
             self.lbl_estimate_summary.setText(f"Output Size Estimate failed: {err or 'Unknown error'}")
@@ -1060,7 +2560,11 @@ class InspectorDialog(QDialog):
         saved_b = est.estimated_savings_bytes
         saved_pct = est.estimated_savings_percent
         if saved_b >= 0:
-            sav_str = f"~{saved_pct:.1f}% saved ({format_bytes(saved_b)})" if not est.exact else f"{saved_pct:.1f}% saved ({format_bytes(saved_b)})"
+            sav_str = (
+                f"~{saved_pct:.1f}% saved ({format_bytes(saved_b)})"
+                if not est.exact
+                else f"{saved_pct:.1f}% saved ({format_bytes(saved_b)})"
+            )
         else:
             sav_str = f"+{format_bytes(-saved_b)} larger"
 
@@ -1097,37 +2601,38 @@ class InspectorDialog(QDialog):
 
         self._refresh_breakdown_view()
 
-    def _on_view_mode_toggled(self, checked: bool) -> None:
-        self.canvas.set_split_mode(checked)
-        self.btn_view_mode.setText("View: Split Curtain" if checked else "View: Side-by-Side")
-        set_tooltip(
-            self.btn_view_mode,
-            INSPECTOR_TOOLTIPS["view_split"] if checked else INSPECTOR_TOOLTIPS["view_side_by_side"],
-        )
-
     def _run_quick_preview(self) -> None:
-        if self._preview_worker and self._preview_worker.isRunning():
+        self._auto_preview_timer.stop()
+        if not self._before_doc:
             return
+        if self._preview_worker is not None and self._preview_worker.isRunning():
+            self._preview_worker.cancel()
+
+        self._preview_req_id += 1
+        req_id = self._preview_req_id
         idx = self.spin_page.value() - 1
-        self.btn_quick_preview.setEnabled(False)
         self.btn_quick_preview.setText("Previewing...")
-        self.lbl_preview_info.setText(f"Compressing page {idx + 1} with current settings...")
+        self.lbl_preview_info.setText(f"Compressing page {idx + 1} with live settings...")
 
         preview_settings = self.settings.clone()
         preview_settings.page_overrides = dict(self.overrides)
 
-        self._preview_worker = _SinglePagePreviewWorker(
+        worker = _SinglePagePreviewWorker(
+            req_id,
             self.job.input_path,
             idx,
             preview_settings,
             self.tool_paths,
             self.job.password,
         )
-        self._preview_worker.preview_ready.connect(self._on_preview_ready)
-        self._preview_worker.start()
+        worker.preview_ready.connect(self._on_preview_ready)
+        self._preview_worker = worker
+        worker.start()
 
     def _on_preview_ready(
         self,
+        request_id: int,
+        page_index: int,
         pdf_bytes: bytes,
         cls: PageClassification | None,
         orig_b: int,
@@ -1135,38 +2640,72 @@ class InspectorDialog(QDialog):
         elapsed: float,
         err: str,
     ) -> None:
-        self.btn_quick_preview.setEnabled(True)
-        self.btn_quick_preview.setText("Quick Single-Page Preview")
+        if request_id != self._preview_req_id:
+            return
+        self.btn_quick_preview.setText("Preview Page")
         if err:
             self.lbl_preview_info.setText(f"Preview failed: {err}")
             return
 
         if self._preview_doc is not None:
-            self._preview_doc.close()
+            try:
+                self._preview_doc.close()
+            except Exception:
+                pass
         self._preview_doc = fitz.open(stream=pdf_bytes, filetype="pdf")
-        self._preview_page_index = self.spin_page.value() - 1
+        self._preview_page_index = page_index
         if cls is not None:
-            self._classifications[self._preview_page_index] = cls
+            self._classifications[page_index] = cls
+            self._update_filter_counts()
 
-        pct = ((orig_b - comp_b) / max(1, orig_b)) * 100.0
-        self.lbl_preview_info.setText(
-            f"Single-page preview ready in {elapsed:.2f}s: "
-            f"{format_bytes(orig_b)} -> {format_bytes(comp_b)} ({pct:+.1f}% savings)"
-        )
         self._load_current_page(reset_view=False)
 
-    def closeEvent(self, event) -> None:
+        pct = ((orig_b - comp_b) / max(1, orig_b)) * 100.0
+        ssim_txt = (
+            f"  •  SSIM {self.canvas.last_ssim:.4f}" if self.canvas.last_ssim is not None else ""
+        )
+        dpi_txt = f"  •  {self._last_render_dpi} DPI render"
+        self.lbl_preview_info.setText(
+            f"Page {page_index + 1} preview in {elapsed:.2f}s: "
+            f"{format_bytes(orig_b)} -> {format_bytes(comp_b)} ({pct:+.1f}% saved){ssim_txt}{dpi_txt}"
+        )
+
+    def _cancel_active_workers(self) -> None:
         if self._estimate_worker is not None and self._estimate_worker.isRunning():
             self._estimate_worker.cancel()
             self._estimate_worker.wait(5000)
         if self._preview_worker is not None and self._preview_worker.isRunning():
+            self._preview_worker.cancel()
             self._preview_worker.wait(5000)
         if self._analyze_worker is not None and self._analyze_worker.isRunning():
             self._analyze_worker.wait(5000)
-        for doc in (self._before_doc, self._after_doc, self._preview_doc):
+
+    def _close_preview_and_pinned_docs(self) -> None:
+        for attr in ("_preview_doc", "_pinned_doc"):
+            doc = getattr(self, attr, None)
             if doc is not None:
                 try:
                     doc.close()
                 except Exception:
                     pass
+                setattr(self, attr, None)
+        self._preview_page_index = -1
+        self._pinned_page_index = -1
+
+    def _close_main_docs(self) -> None:
+        for attr in ("_before_doc", "_after_doc"):
+            doc = getattr(self, attr, None)
+            if doc is not None:
+                try:
+                    doc.close()
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+
+    def closeEvent(self, event) -> None:
+        self._auto_preview_timer.stop()
+        self._zoom_rerender_timer.stop()
+        self._cancel_active_workers()
+        self._close_preview_and_pinned_docs()
+        self._close_main_docs()
         super().closeEvent(event)

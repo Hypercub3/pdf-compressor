@@ -602,6 +602,7 @@ def estimate_output_size(
     password: str = "",
     *,
     max_sample_pages: int = 5,
+    force_exact: bool = False,
     existing_classifications: dict[int, PageClassification] | None = None,
     token: CancellationToken | None = None,
     progress_cb: ProgressCallback | None = None,
@@ -615,7 +616,7 @@ def estimate_output_size(
     """
     t0 = time.perf_counter()
     in_path = Path(input_path)
-    max_sample_pages = max(2, min(10, int(max_sample_pages)))
+    max_sample_pages = max(2, min(24, int(max_sample_pages)))
 
     if not in_path.is_file():
         return SizeEstimate(
@@ -682,7 +683,7 @@ def estimate_output_size(
     # ------------------------------------------------------------------
     # Case A: Small PDF -> Exact full-document dry-run
     # ------------------------------------------------------------------
-    if total_pages <= max_sample_pages:
+    if force_exact or total_pages <= max_sample_pages:
         tmp_out = make_temp_pdf_path(prefix="pdfcomp_est_exact_")
         if token:
             token.register_temp(tmp_out)

@@ -170,7 +170,7 @@ class ImageSettings:
     codec: ImageCodec = ImageCodec.AUTO
     quality: int = 75  # 1-100
     color_conversion: ColorConversion = ColorConversion.ORIGINAL
-    auto_grayscale_neutral: bool = True
+    auto_grayscale_neutral: bool = False
     optimize_smask: bool = True
     crop_clipped_images: bool = True
     lossless_jpeg_optimize: bool = True

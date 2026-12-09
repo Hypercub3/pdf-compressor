@@ -1333,8 +1333,151 @@ INSPECTOR_TOOLTIPS: dict[str, str] = {
     ),
     "btn_close": format_tooltip(
         "Close Inspector",
-        "Close this dialog and return to the main window. Any per-page overrides you configured remain saved on this queue item.",
+        "Close this window and return to the main window. Any per-page overrides and settings changes remain saved.",
     ),
+    "combo_file": format_tooltip(
+        "Active PDF File",
+        "Switch between any PDF currently in the queue without closing the Inspector.",
+        tip="You can also click any file in the main window's queue to switch immediately.",
+    ),
+    "btn_prev_file": format_tooltip(
+        "Previous Queued PDF",
+        "Switch the Inspector to the previous PDF in the queue.",
+    ),
+    "btn_next_file": format_tooltip(
+        "Next Queued PDF",
+        "Switch the Inspector to the next PDF in the queue.",
+    ),
+    "btn_open_pdf": format_tooltip(
+        "Open Another PDF",
+        "Browse for a PDF file, add it to the queue, and immediately load it into the Inspector.",
+    ),
+    "btn_live_settings": format_tooltip(
+        "Toggle Live Settings Drawer",
+        "Show or hide the collapsible compression-tuning sidebar inside the Inspector.",
+        tip="Changes sync two-way with the main window's Settings Panel and can automatically refresh the preview.",
+    ),
+    "combo_estimate_mode": format_tooltip(
+        "Estimate Accuracy Mode",
+        "Choose how many pages 'Estimate Output Size' samples when projecting compressed size.",
+        bullets=[
+            ("Fast (5p)", "Quickest projection — ideal while rapidly iterating on settings."),
+            ("Balanced (12p)", "Samples more pages across strata for tighter confidence bounds."),
+            ("Exact (All)", "Runs a full temporary dry-run compression of every page for an exact byte count."),
+        ],
+    ),
+    "combo_view_mode": format_tooltip(
+        "Visual Comparison Mode",
+        "Switch how Before (or Pinned Baseline A) and After are displayed on the canvas.",
+        bullets=[
+            ("Split Curtain", "Draggable blue divider overlaying Before (left) and After (right)."),
+            ("Side-by-Side", "Synchronized two-pane comparison with linked zoom and pan."),
+            ("Diff Heatmap", "Color-coded pixel difference map highlighting JPEG/JP2 ringing, color shift, or stroke changes."),
+        ],
+    ),
+    "combo_diff_gain": format_tooltip(
+        "Diff Heatmap Amplification",
+        "Multiplies pixel differences in Diff Heatmap mode so subtle compression artifacts become clearly visible.",
+    ),
+    "combo_render_dpi": format_tooltip(
+        "Preview Render DPI",
+        "Controls the resolution used when rasterizing PDF pages onto the comparison canvas.",
+        tip="'Auto with Zoom' renders fast at 150 DPI for whole-page views and automatically sharpens to 225–300 DPI when zoomed in.",
+    ),
+    "btn_ocr_overlay": format_tooltip(
+        "Toggle OCR / Selectable Text Overlay",
+        "Draws translucent boxes over all selectable and invisible (3 Tr) text words on both Before and After pages so you can verify OCR text survived and stayed aligned.",
+    ),
+    "btn_pin_baseline": format_tooltip(
+        "Pin Current Preview as Baseline A",
+        "Locks the current compressed preview as the left-hand 'Baseline A' reference so you can change settings or presets and directly compare Compressed A vs. Compressed B.",
+        tip="Click again to unpin and return to comparing Original vs. Compressed.",
+    ),
+    "btn_hold_orig": format_tooltip(
+        "Hold to Peek Original (Space)",
+        "Press and hold this button (or hold the Spacebar) to temporarily flash the untouched original page without moving the curtain.",
+    ),
+    "combo_page_filter": format_tooltip(
+        "Filter Pages by Classification / Override",
+        "Filter Prev/Next navigation to step only through pages of a specific detected type (e.g., Mixed MRC, Photo, 1-Bit Text, Vector, or Overridden pages).",
+    ),
+    "btn_bulk_override": format_tooltip(
+        "Apply Override to Page Range or Matching Pages",
+        "Apply the currently selected Per-Page Override to a custom page range (e.g., '1, 4-12, 84') or to every page sharing this page's automatic classification.",
+    ),
+    "btn_clear_overrides": format_tooltip(
+        "Clear All Per-Page Overrides",
+        "Reset every page in this PDF back to Automatic classification.",
+    ),
+    "chk_auto_preview": format_tooltip(
+        "Auto-Update Preview",
+        "Automatically re-compresses and refreshes the single-page preview (~400 ms after your last tweak) whenever you change settings, switch presets, change page overrides, or turn pages.",
+        tip="Uncheck on very heavy pages if you prefer triggering previews manually with the Preview button or 'R'.",
+    ),
+    "btn_compress_now": format_tooltip(
+        "Compress This PDF Now",
+        "Compresses the currently inspected PDF using your live settings and per-page overrides, updates the queue row, and reloads the real compressed output right here.",
+    ),
+    "lbl_page_metrics": format_tooltip(
+        "Detected Page Metrics",
+        "Live diagnostic measurements for this page: effective raster DPI, color pixel share, halftone texture score, embedded image count, and OCR text status.",
+    ),
+}
+
+ESTIMATE_MODE_ITEM_TOOLTIPS: dict[str, str] = {
+    "fast": format_tooltip(
+        "Fast (5 Pages)",
+        "Samples up to 5 representative pages (or runs exact dry-run on <= 5-page PDFs) for quick feedback.",
+    ),
+    "balanced": format_tooltip(
+        "Balanced (12 Pages)",
+        "Samples up to 12 stratified pages for a tighter confidence range on large books and magazines.",
+    ),
+    "exact": format_tooltip(
+        "Exact (All Pages)",
+        "Compresses every page into a temporary dry-run PDF to report the exact final byte size.",
+    ),
+}
+
+VIEW_MODE_ITEM_TOOLTIPS: dict[str, str] = {
+    "split": format_tooltip(
+        "Split Curtain",
+        "Overlays Before (left) and After (right) with a draggable blue divider handle.",
+    ),
+    "side_by_side": format_tooltip(
+        "Side-by-Side",
+        "Displays Before and After side by side with synchronized zoom and pan.",
+    ),
+    "diff": format_tooltip(
+        "Diff Heatmap",
+        "Highlights per-pixel differences between Before and After using a blue-to-yellow-to-red intensity heatmap.",
+    ),
+}
+
+DIFF_GAIN_ITEM_TOOLTIPS: dict[int, str] = {
+    1: format_tooltip("1× Gain (Exact)", "Shows raw unamplified pixel differences."),
+    4: format_tooltip("4× Gain (Balanced)", "Amplifies subtle JPEG/JP2 artifacts 4× for clear inspection."),
+    10: format_tooltip("10× Gain (Micro-Diff)", "Amplifies tiny sub-visual color or compression differences 10×."),
+}
+
+RENDER_DPI_ITEM_TOOLTIPS: dict[int, str] = {
+    0: format_tooltip(
+        "Auto DPI (Zoom-Aware)",
+        "Renders at 150 DPI for whole-page views and automatically upgrades to 225–300 DPI when zoomed in to 200%–400%.",
+    ),
+    150: format_tooltip("150 DPI (Fast)", "Fastest page rendering for quick browsing."),
+    225: format_tooltip("225 DPI (Sharp)", "Sharper text and halftone rendering at medium zoom."),
+    300: format_tooltip("300 DPI (Crisp)", "Print-resolution preview for inspecting 1-bit strokes and fine typography."),
+}
+
+PAGE_FILTER_ITEM_TOOLTIPS: dict[str, str] = {
+    "all": format_tooltip("All Pages", "Step through every page in the document."),
+    "mixed_scan": format_tooltip("Mixed MRC Pages", "Step only through compound text + color/photo pages."),
+    "color_photo": format_tooltip("Color Photo Pages", "Step only through full-bleed color photo pages."),
+    "grayscale_photo": format_tooltip("Grayscale Photo Pages", "Step only through continuous-tone grayscale photo/halftone pages."),
+    "scanned_text": format_tooltip("1-Bit Text Scan Pages", "Step only through pages classified as monochrome text/line-art scans."),
+    "born_digital": format_tooltip("Vector Pages", "Step only through born-digital vector/text pages."),
+    "overridden": format_tooltip("Overridden Pages", "Jump exclusively between pages that have a manual Per-Page Override assigned."),
 }
 
 OVERRIDE_ITEM_TOOLTIPS: dict[PageOverride, str] = {

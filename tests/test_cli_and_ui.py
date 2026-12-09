@@ -100,6 +100,14 @@ def test_pyside6_gui_startup_and_ccitt_controls(tmp_path: Path) -> None:
 
     # Verify 1-Bit Codec selector disables JBIG2 group ONLY when CCITT Group 4 Only is chosen
     sp = win.settings_panel
+    orig_preset_idx = sp.combo_preset.currentIndex()
+    for idx in range(sp.combo_preset.count()):
+        sp.combo_preset.setCurrentIndex(idx)
+        preset = sp.current_preset()
+        if preset is not None and preset.builtin:
+            assert sp.chk_auto_gray.isChecked() is False, preset.id
+            assert sp.collect_settings().images.auto_grayscale_neutral is False, preset.id
+    sp.combo_preset.setCurrentIndex(orig_preset_idx)
     sp._set_combo_by_data(sp.combo_mono_codec, MonoCodec.AUTO)
     assert sp.group_jbig2.isEnabled() is True
 
@@ -374,11 +382,16 @@ def test_pyside6_detailed_hover_tooltips_coverage(tmp_path: Path) -> None:
 
     assert "<qt>" in dlg.lbl_page_badge.toolTip()
 
-    # Toggle Split Curtain <-> Side-by-Side updates tooltip dynamically
-    split_tip = dlg.btn_view_mode.toolTip()
-    dlg.btn_view_mode.setChecked(False)
-    assert dlg.btn_view_mode.toolTip() != split_tip
-    assert "<qt>" in dlg.btn_view_mode.toolTip()
+    # All combo boxes inside InspectorDialog have per-item hover tooltips (including view mode & diff gain)
+    for combo in dlg.findChildren(QComboBox):
+        for i in range(combo.count()):
+            item_tip = combo.itemData(i, Qt.ItemDataRole.ToolTipRole)
+            assert item_tip and "<qt>" in str(item_tip), (
+                f"Inspector combo item {combo.itemText(i)!r} missing per-item tooltip"
+            )
+    assert dlg.combo_view_mode.count() == 3
+    dlg.combo_view_mode.setCurrentIndex(2)  # Diff Heatmap
+    assert dlg.combo_diff_gain.isHidden() is False
 
     # Breakdown table cells and headers have detailed tooltips
     for col in range(dlg.bd_table.columnCount()):
@@ -464,6 +477,215 @@ def test_settings_panel_reorganization_and_engine_dimming() -> None:
     assert sp.group_photo_mrc.toolTip() == base_photo_tip
     assert "Disabled:" not in sp.combo_mixed_mode.toolTip()
 
+    win.close()
+    app.processEvents()
+
+
+def test_pyside6_settings_sidebar_fits_without_horizontal_scrollbar() -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication, QComboBox, QFormLayout, QScrollArea, QSizePolicy
+
+    from pdf_compressor.ui.main_window import MainWindow
+    from pdf_compressor.ui.theme import apply_theme
+
+    app = QApplication.instance() or QApplication([])
+    assert isinstance(app, QApplication)
+    apply_theme(app, dark=True)
+
+    win = MainWindow()
+    win.resize(1360, 820)
+    win.show()
+    app.processEvents()
+
+    sp = win.settings_panel
+    assert sp.minimumWidth() >= 430
+
+    # All combo boxes must be shrinkable so long option names never force horizontal overflow
+    for combo in sp.findChildren(QComboBox):
+        assert combo.sizeAdjustPolicy() == QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        assert combo.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Expanding
+
+    # All form layouts must allow fields to expand/shrink cleanly
+    for form in sp.findChildren(QFormLayout):
+        assert form.fieldGrowthPolicy() == QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow
+
+    # Spanning rows must not be indented inside the right-hand field column with an empty label
+    for form in sp.findChildren(QFormLayout):
+        for spanning_widget in (
+            sp.chk_force_raster,
+            sp.chk_mirror_dirs,
+            sp.chk_keep_orig,
+            sp.chk_recursive,
+            sp.lbl_gs_status,
+            sp.lbl_jbig2_status,
+            sp.btn_redetect,
+        ):
+            assert form.labelForField(spanning_widget) is None
+
+    assert sp.lbl_gs_status.wordWrap() is True
+    assert sp.lbl_jbig2_status.wordWrap() is True
+
+    # Every tab scroll area disables horizontal scrollbars
+    is_proportional_font = sp.fontMetrics().horizontalAdvance("a") <= 8
+    for i in range(sp.tabs.count()):
+        sp.tabs.setCurrentIndex(i)
+        app.processEvents()
+        sa = sp.tabs.widget(i)
+        assert isinstance(sa, QScrollArea)
+        assert sa.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        assert sa.horizontalScrollBar().isVisible() is False
+        inner = sa.widget()
+        assert inner is not None
+        if is_proportional_font:
+            assert inner.minimumSizeHint().width() <= sa.viewport().width(), sp.tabs.tabText(i)
+
+    # Every slider + editable numeric readout stays inside its scroll inner widget
+    # (and viewport on proportional fonts) and stays synced two-way
+    slider_pairs = (
+        (0, sp.slider_quality, sp.spin_quality, 88),
+        (0, sp.slider_photo_quality, sp.spin_photo_quality, 62),
+        (1, sp.slider_fixed_thresh, sp.spin_fixed_thresh, 185),
+        (1, sp.slider_darkness, sp.spin_darkness, 25),
+        (1, sp.slider_halftone, sp.spin_halftone, 70),
+    )
+    for tab_idx, slider, spin, new_val in slider_pairs:
+        sp.tabs.setCurrentIndex(tab_idx)
+        app.processEvents()
+        sa = sp.tabs.widget(tab_idx)
+        assert isinstance(sa, QScrollArea)
+        inner = sa.widget()
+        assert inner is not None
+        assert slider.width() > 0
+        assert spin.alignment() & Qt.AlignmentFlag.AlignRight
+        spin_right = spin.mapTo(inner, spin.rect().topRight()).x()
+        assert spin_right <= inner.width()
+        if is_proportional_font:
+            assert spin_right <= sa.viewport().width()
+
+        # Manual edit via spinbox updates slider, and slider updates spinbox
+        spin.setValue(new_val)
+        assert slider.value() == new_val
+        slider.setValue(new_val - 5)
+        assert spin.value() == new_val - 5
+
+    # Signed percentage formatting on Darkness / Bleed Bias
+    sp.spin_darkness.setValue(15)
+    assert sp.spin_darkness.text() == "+15%"
+    sp.spin_darkness.setValue(-20)
+    assert sp.spin_darkness.text() == "-20%"
+    assert sp.slider_darkness.value() == -20
+    assert sp.collect_settings().mono.darkness_bias == pytest.approx(-0.20)
+
+    win.close()
+    app.processEvents()
+
+
+def test_pyside6_inspector_live_sync_file_switching_and_diff_tools(tmp_path: Path) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from pdf_compressor.ui.inspector_dialog import parse_page_range_text
+    from pdf_compressor.ui.main_window import MainWindow
+
+    assert parse_page_range_text("1, 3-5, 2, 99", 6) == [0, 1, 2, 3, 4]
+    assert parse_page_range_text("5-3", 6) == [2, 3, 4]
+
+    pdf1 = tmp_path / "alpha.pdf"
+    doc1 = fitz.open()
+    _insert_scanned_page_with_ocr(doc1, _make_text_scan_image(400, 500), ocr_text="Alpha OCR Page 1")
+    _insert_scanned_page_with_ocr(doc1, _make_color_photo_image(400, 500), ocr_text="Alpha Photo Page 2")
+    doc1.save(str(pdf1))
+    doc1.close()
+
+    pdf2 = tmp_path / "beta.pdf"
+    doc2 = fitz.open()
+    _insert_scanned_page_with_ocr(doc2, _make_color_photo_image(400, 500), ocr_text="Beta Photo Page 1")
+    doc2.save(str(pdf2))
+    doc2.close()
+
+    app = QApplication.instance() or QApplication([])
+    win = MainWindow()
+    win._enqueue_paths([str(pdf1), str(pdf2)])
+    jobs = win.queue_widget.jobs()
+    assert len(jobs) == 2
+
+    # Open Inspector modelessly (must not block) and verify both PDFs appear in file switcher
+    win._open_inspector(jobs[0].id)
+    dlg = win._inspector_dialog
+    assert dlg is not None
+    assert dlg.isVisible() is True
+    assert dlg.combo_file.count() == 2
+    assert dlg.job.id == jobs[0].id
+    if dlg._analyze_worker is not None:
+        dlg._analyze_worker.wait(5000)
+    app.processEvents()
+
+    # Live two-way sync: changing quality in MainWindow updates open Inspector & schedules auto-preview
+    win.settings_panel.slider_quality.setValue(61)
+    app.processEvents()
+    assert dlg.settings.images.quality == 61
+    assert dlg.live_drawer.slider_quality.value() == 61
+    assert dlg._auto_preview_timer.isActive() is True
+
+    # Live two-way sync in reverse: toggling Live Settings drawer & adjusting slider updates MainWindow
+    dlg.btn_live_settings.setChecked(True)
+    assert dlg.live_drawer.isHidden() is False
+    dlg.live_drawer.slider_quality.setValue(83)
+    app.processEvents()
+    assert win.settings_panel.slider_quality.value() == 83
+    assert dlg.settings.images.quality == 83
+
+    # Run single-page preview and verify SSIM, Diff Heatmap, OCR overlay, and Baseline A pinning
+    dlg._auto_preview_timer.stop()
+    dlg._run_quick_preview()
+    assert dlg._preview_worker is not None
+    dlg._preview_worker.wait(10000)
+    app.processEvents()
+    assert dlg.canvas.last_ssim is not None
+    assert 0.0 <= dlg.canvas.last_ssim <= 1.0
+    assert "SSIM" in dlg.lbl_preview_info.text()
+
+    dlg.combo_view_mode.setCurrentIndex(2)  # Diff Heatmap
+    assert dlg.combo_diff_gain.isHidden() is False
+    dlg.combo_diff_gain.setCurrentIndex(2)  # 10x
+    dlg.canvas.grab()
+
+    dlg.btn_ocr_overlay.setChecked(True)
+    assert len(dlg.canvas._before_ocr_boxes) > 0
+    dlg.canvas.grab()
+
+    dlg.btn_pin_baseline.setChecked(True)
+    assert dlg._pinned_doc is not None
+    assert dlg.btn_pin_baseline.text() == "Unpin A"
+    dlg.canvas.grab()
+    dlg.btn_pin_baseline.setChecked(False)
+    assert dlg._pinned_doc is None
+
+    # Zoom-aware dynamic Render DPI upgrades automatically when zoomed to 400%
+    assert dlg.combo_render_dpi.currentData() == 0
+    dlg.canvas.set_zoom_factor(4.0)
+    assert dlg._effective_render_dpi() == 300
+
+    # Switch to the second PDF right inside the open Inspector without closing it
+    dlg.combo_file.setCurrentIndex(1)
+    app.processEvents()
+    assert dlg.job.id == jobs[1].id
+    assert "beta.pdf" in dlg.windowTitle()
+    if dlg._analyze_worker is not None:
+        dlg._analyze_worker.wait(5000)
+    app.processEvents()
+
+    # Exact estimate accuracy mode works via combo_estimate_mode
+    dlg.combo_estimate_mode.setCurrentIndex(2)  # Exact (All)
+    dlg.btn_estimate.click()
+    assert dlg._estimate_worker is not None
+    dlg._estimate_worker.wait(10000)
+    app.processEvents()
+    assert dlg._last_estimate is not None
+    assert dlg._last_estimate.exact is True
+
+    dlg.close()
     win.close()
     app.processEvents()
 
