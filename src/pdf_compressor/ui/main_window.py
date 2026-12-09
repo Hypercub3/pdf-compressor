@@ -156,6 +156,12 @@ class MainWindow(QMainWindow):
         self.btn_inspect_sel.clicked.connect(self._inspect_selected)
         tb.addWidget(self.btn_inspect_sel)
 
+        self.btn_clear_selected = QPushButton("Clear Selected")
+        self.btn_clear_selected.setEnabled(False)
+        set_tooltip(self.btn_clear_selected, MAIN_TOOLTIPS["clear_selected"])
+        self.btn_clear_selected.clicked.connect(lambda: self._clear_selected())
+        tb.addWidget(self.btn_clear_selected)
+
         self.btn_clear_done = QPushButton("Clear Done")
         set_tooltip(self.btn_clear_done, MAIN_TOOLTIPS["clear_done"])
         self.btn_clear_done.clicked.connect(self._clear_done)
@@ -236,6 +242,7 @@ class MainWindow(QMainWindow):
         self.queue_widget.reveal_requested.connect(self._reveal_in_explorer)
         self.queue_widget.retry_requested.connect(self._retry_job)
         self.queue_widget.remove_requested.connect(self._remove_job)
+        self.queue_widget.remove_selected_requested.connect(self._clear_selected)
         self.queue_widget.selection_changed.connect(self._on_queue_selection_changed)
         self.queue_widget.override_preset_changed.connect(self._on_row_override_preset_changed)
         self.queue_widget.assign_preset_requested.connect(self._on_bulk_assign_preset)
@@ -392,10 +399,34 @@ class MainWindow(QMainWindow):
 
     def _remove_job(self, job_id: str) -> None:
         self.queue_widget.remove_job(job_id)
+        if not self.queue_widget.jobs():
+            self.overall_progress.setValue(0)
+            self.lbl_overall.setText("Ready")
+        self._refresh_selected_override_bar()
+        self._sync_inspector_jobs()
+
+    def _clear_selected(self, job_ids: list[str] | None = None) -> None:
+        ids = list(job_ids) if job_ids is not None else self.queue_widget.selected_job_ids()
+        if not ids:
+            return
+        removed, skipped = self.queue_widget.remove_jobs(ids)
+        if removed:
+            msg = f"Removed {removed} selected file(s) from queue."
+            if skipped:
+                msg += f" ({skipped} active file(s) skipped)"
+            self._append_log(msg)
+        elif skipped:
+            self._append_log("Cannot remove actively compressing/analyzing file(s); cancel first.")
+        if not self.queue_widget.jobs():
+            self.overall_progress.setValue(0)
+            self.lbl_overall.setText("Ready")
+        self.btn_inspect_sel.setEnabled(bool(self.queue_widget.selected_job_id()))
+        self._refresh_selected_override_bar()
         self._sync_inspector_jobs()
 
     def _clear_done(self) -> None:
         self.queue_widget.clear_completed()
+        self._refresh_selected_override_bar()
         self._sync_inspector_jobs()
 
     def _clear_all(self) -> None:
@@ -405,6 +436,7 @@ class MainWindow(QMainWindow):
         self.queue_widget.clear_all()
         self.overall_progress.setValue(0)
         self.lbl_overall.setText("Ready")
+        self._refresh_selected_override_bar()
         self._sync_inspector_jobs()
 
     # ------------------------------------------------------------------
@@ -594,14 +626,19 @@ class MainWindow(QMainWindow):
         jobs = [j for j in jobs if j is not None]
         if not jobs:
             self.lbl_selected_override.setText("File Override: Select a file in the queue")
+            self.btn_clear_selected.setEnabled(False)
             self.btn_pin_override.setEnabled(False)
             self.btn_load_override.setEnabled(False)
             self.btn_reset_override.setEnabled(False)
             self.btn_clear_page_ov.setEnabled(False)
             return
 
+        has_any_removable = any(
+            j.status not in (JobStatus.COMPRESSING, JobStatus.ANALYZING) for j in jobs
+        )
         has_any_file_ov = any(j.settings_override is not None for j in jobs)
         has_any_page_ov = any(bool(j.page_overrides) for j in jobs)
+        self.btn_clear_selected.setEnabled(has_any_removable)
         self.btn_pin_override.setEnabled(not self.runner.is_running)
         self.btn_load_override.setEnabled(len(jobs) == 1 and jobs[0].settings_override is not None)
         self.btn_reset_override.setEnabled(has_any_file_ov and not self.runner.is_running)

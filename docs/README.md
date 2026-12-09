@@ -1,6 +1,6 @@
 # PDF Compressor Documentation
 
-Welcome to the documentation for **PDF Compressor** (`v1.1.0`), a Windows desktop (PySide6 / Qt 6) and headless CLI PDF optimization utility powered by a hybrid **pikepdf (QPDF)**, **PyMuPDF**, **Pillow (OpenJPEG + libtiff)**, **NumPy**, **Ghostscript**, and **`jbig2enc`** pipeline.
+Welcome to the documentation for **PDF Compressor** (`v1.1.1`), a Windows desktop (PySide6 / Qt 6) and headless CLI PDF optimization utility powered by a hybrid **pikepdf (QPDF)**, **PyMuPDF**, **Pillow (OpenJPEG + libtiff)**, **NumPy**, **Ghostscript**, and **`jbig2enc`** pipeline.
 
 ## Documentation Index
 

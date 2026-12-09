@@ -815,6 +815,54 @@ def test_pyside6_main_screen_per_file_overrides_and_inspector_scope(tmp_path: Pa
     app.processEvents()
     assert j0.settings_override is None
 
+    # 5. Clear Selected button, Delete shortcut, and skipping active jobs
+    pdf3 = tmp_path / "doc_three.pdf"
+    doc3 = fitz.open()
+    _insert_scanned_page_with_ocr(doc3, _make_text_scan_image(400, 500), ocr_text="Doc Three Page")
+    doc3.save(str(pdf3))
+    doc3.close()
+    win._enqueue_paths([str(pdf3)])
+    assert len(win.queue_widget.jobs()) == 3
+
+    # Mark row 1 as actively compressing -> must be skipped when clearing selected
+    active_job = win.queue_widget.jobs()[1]
+    active_job.status = JobStatus.COMPRESSING
+    win.queue_widget.update_job(active_job)
+
+    from PySide6.QtCore import QItemSelectionModel
+
+    sel_model = win.queue_widget.table.selectionModel()
+    sel_model.clearSelection()
+    app.processEvents()
+    assert win.btn_clear_selected.isEnabled() is False
+
+    # Multi-select row 0 (Queued) and row 1 (Compressing) and click Clear Selected
+    for r in (0, 1):
+        sel_model.select(
+            win.queue_widget.table.model().index(r, 0),
+            QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
+        )
+    app.processEvents()
+    assert win.btn_clear_selected.isEnabled() is True
+    win.btn_clear_selected.click()
+    app.processEvents()
+    remaining_ids = [j.id for j in win.queue_widget.jobs()]
+    assert len(remaining_ids) == 2
+    assert active_job.id in remaining_ids
+
+    # Delete key shortcut removes newly selected non-active row cleanly
+    win.queue_widget.table.selectRow(1)
+    app.processEvents()
+    win.queue_widget._on_delete_key()
+    app.processEvents()
+    assert len(win.queue_widget.jobs()) == 1
+    assert win.queue_widget.jobs()[0].id == active_job.id
+
+    # When only an active job is selected, Clear Selected button is disabled
+    win.queue_widget.table.selectRow(0)
+    app.processEvents()
+    assert win.btn_clear_selected.isEnabled() is False
+
     dlg.close()
     win.close()
     app.processEvents()

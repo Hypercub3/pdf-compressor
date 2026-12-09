@@ -210,6 +210,11 @@ MAIN_TOOLTIPS: dict[str, str] = {
         ],
         tip="Double-click any row in the queue table to open the Inspector directly.",
     ),
+    "clear_selected": format_tooltip(
+        "Clear Selected Files (Delete)",
+        "Remove the currently selected file(s) from the queue table (also triggered by pressing Delete in the queue or via right-click).",
+        caution="Only removes rows from the queue list — no PDF files on disk are deleted. Actively compressing or analyzing files are skipped.",
+    ),
     "clear_done": format_tooltip(
         "Clear Completed Rows",
         "Remove all Done and Skipped rows from the queue list while leaving Queued, Active, Error, and Cancelled items intact.",

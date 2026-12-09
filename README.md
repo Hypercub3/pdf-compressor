@@ -1,6 +1,6 @@
 # PDF Compressor (Windows Desktop + Headless CLI)
 
-A production-quality Windows desktop PDF Compressor (`v1.1.0`) built with **Python 3.11+**, **PySide6 (Qt 6)**, **pikepdf (QPDF)**, **PyMuPDF**, **Pillow (OpenJPEG + libtiff)**, and **NumPy**, with auto-detected **Ghostscript** and **`jbig2enc`** support and graceful built-in fallbacks.
+A production-quality Windows desktop PDF Compressor (`v1.1.1`) built with **Python 3.11+**, **PySide6 (Qt 6)**, **pikepdf (QPDF)**, **PyMuPDF**, **Pillow (OpenJPEG + libtiff)**, and **NumPy**, with auto-detected **Ghostscript** and **`jbig2enc`** support and graceful built-in fallbacks.
 
 ## Key Features
 
@@ -18,7 +18,7 @@ A production-quality Windows desktop PDF Compressor (`v1.1.0`) built with **Pyth
   - **Target File-Size Mode**: Lossless pre-pass + asset-cached monotonic binary search with live pass telemetry and configurable DPI/quality floor.
   - **Safety Guarantees**: Never rasterizes born-digital vector pages unless explicitly forced; atomic temp-file writes; anti-inflation *"Keep original if compressed is larger"* protection; clean subprocess termination on cancel.
 - **Desktop GUI (`ui/`)**:
-  - Light & Dark themes, HiDPI scaling, drag-and-drop files/folders, parallel batch queue with Pause/Resume/Cancel, interactive encrypted-PDF password prompts, engine-aware auto-dimming with rich hover tooltips, compact horizontal-overflow-free settings tabs, and **keyboard-editable slider values**.
+  - Light & Dark themes, HiDPI scaling, drag-and-drop files/folders, parallel batch queue with Pause/Resume/Cancel and **Clear Selected (`Delete`) / Clear Done / Clear All**, interactive encrypted-PDF password prompts, engine-aware auto-dimming with rich hover tooltips, compact horizontal-overflow-free settings tabs, and **keyboard-editable slider values**.
   - **Main-Screen Per-File Overrides**: Assign different presets or pinned custom settings to individual PDFs in the same batch via inline per-row **Override** dropdowns, multi-select right-click context menu, or the **Pin Current Settings / Load into Panel / Reset to Global / Clear Page Overrides** strip below the queue.
   - **Modeless Live Before/After Inspector**: Stays open alongside the main window with a built-in **PDF switcher** (`◀` / `▶` + file dropdown + **Open PDF…**), collapsible two-way **Live Settings** drawer (`Global` vs. `This File Only` scope), debounced cancellable **Auto Preview**, **Split Curtain / Side-by-Side / Diff Heatmap (`1×/4×/10×`) + live SSIM**, zoom-aware **Render DPI**, **Pin A** A/B snapshot comparison, **OCR text-box overlay**, **Hold Original (`Space`)**, classification page filter, bulk **Range…** per-page overrides, **Fast / Balanced / Exact** Output Size Estimator, **Compress This PDF** button, and object-graph **Size Breakdown** chart & table.
 
@@ -31,7 +31,7 @@ A production-quality Windows desktop PDF Compressor (`v1.1.0`) built with **Pyth
   - [Installation & External Tools](docs/installation.md)
   - [Architecture & Python API](docs/architecture.md)
   - [Development, Testing & Packaging](docs/development.md)
-- Latest Windows release notes & checksums: [releases/v1.1.0/RELEASE_NOTES.md](releases/v1.1.0/RELEASE_NOTES.md)
+- Latest Windows release notes & checksums: [releases/v1.1.1/RELEASE_NOTES.md](releases/v1.1.1/RELEASE_NOTES.md)
 
 ## Quick Start (Windows)
 

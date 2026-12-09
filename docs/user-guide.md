@@ -14,7 +14,7 @@ The main window is split into three areas:
    - **Pause / Resume**: Pauses dispatch of queued jobs while letting currently running files finish cleanly.
    - **Cancel**: Cancels queued jobs and immediately terminates active external subprocesses (`Ghostscript` / `jbig2enc`) while cleaning up temporary files.
    - **Inspect / Compare**: Opens the **Before/After Inspector** for the currently selected queue row (also accessible by double-clicking a row or clicking its **Inspect** button).
-   - **Clear Done / Clear All**: Removes completed/skipped rows or resets the entire queue (blocked while a batch is active).
+   - **Clear Selected / Clear Done / Clear All**: Removes selected non-active rows (also triggered by pressing `Delete` in the queue or via right-click → *Clear Selected File(s)*), removes completed/skipped rows, or resets the entire queue (blocked while a batch is active). Never deletes PDF files on disk.
    - **Workers**: Sets parallel batch concurrency (`1` up to logical CPU count; defaults to `cpu_count // 2`).
    - **Light Theme / Dark Theme**: Toggles between Fusion Dark and Fusion Light themes and persists the choice in `preferences.json`.
 2. **Left Pane — Batch Queue, Per-File Override Strip, Overall Progress & Activity Log**:
@@ -171,7 +171,7 @@ Different PDFs in the same batch queue can use completely different compression 
 - **Pin Current Settings**: Select one or more rows, dial in any custom slider/checkbox/DPI combination in the right-hand sidebar, and click **Pin Current Settings** below the queue (or right-click → *Pin Current Settings to Selected File(s)*). The file(s) lock onto a `Custom (Pinned)` snapshot and ignore later changes to global settings.
 - **Load into Panel**: Copies a selected file's pinned override back into the right-hand sidebar so you can inspect or adjust it and re-pin.
 - **Reset to Global / Clear Page Overrides**: Resets selected file(s) back to `Global (Default)` or clears per-page overrides directly from the main screen.
-- **Bulk Right-Click Menu**: Multi-select rows (`Ctrl` / `Shift`) and right-click to assign a preset, pin current settings, reset to Global, or clear page overrides across all selected files at once.
+- **Bulk Right-Click Menu**: Multi-select rows (`Ctrl` / `Shift`) and right-click to assign a preset, pin current settings, reset to Global, clear page overrides, or **Clear Selected File(s)** (also bound to the `Delete` key while focus is in the queue).
 
 ---
 

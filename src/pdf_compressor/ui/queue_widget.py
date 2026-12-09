@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, Qt, Signal
-from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent
+from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -59,6 +59,7 @@ class QueueWidget(QWidget):
     reveal_requested = Signal(str)  # job_id
     retry_requested = Signal(str)  # job_id
     remove_requested = Signal(str)  # job_id
+    remove_selected_requested = Signal(list)  # list[job_id]
     selection_changed = Signal(str)  # primary selected job_id or ""
     override_preset_changed = Signal(str, str)  # (job_id, preset_id | "__global__")
     pin_override_requested = Signal(list)  # list[job_id]
@@ -134,6 +135,9 @@ class QueueWidget(QWidget):
 
         self.table.itemSelectionChanged.connect(self._on_selection_changed)
         self.table.cellDoubleClicked.connect(self._on_double_click)
+        self._del_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Delete), self.table)
+        self._del_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._del_shortcut.activated.connect(self._on_delete_key)
         layout.addWidget(self.table, stretch=1)
 
         # Summary strip
@@ -215,6 +219,32 @@ class QueueWidget(QWidget):
         self._rebuild_index()
         self.drop_hint.setVisible(len(self._jobs) == 0)
         self._update_summary()
+
+    def remove_jobs(self, job_ids: list[str]) -> tuple[int, int]:
+        """Remove multiple queued jobs, skipping actively running ones. Returns (removed, skipped_active)."""
+        target = set(job_ids)
+        if not target:
+            return 0, 0
+        removed = 0
+        skipped_active = 0
+        keep: list[JobItem] = []
+        for idx in range(len(self._jobs) - 1, -1, -1):
+            job = self._jobs[idx]
+            if job.id in target:
+                if job.status in (JobStatus.COMPRESSING, JobStatus.ANALYZING):
+                    skipped_active += 1
+                    keep.append(job)
+                else:
+                    self.table.removeRow(idx)
+                    removed += 1
+            else:
+                keep.append(job)
+        if removed:
+            self._jobs = list(reversed(keep))
+            self._rebuild_index()
+            self.drop_hint.setVisible(len(self._jobs) == 0)
+            self._update_summary()
+        return removed, skipped_active
 
     def clear_completed(self) -> None:
         keep: list[JobItem] = []
@@ -423,7 +453,21 @@ class QueueWidget(QWidget):
             act_clear_pg = menu.addAction("Clear Per-Page Overrides")
             act_clear_pg.triggered.connect(lambda: self.clear_page_overrides_requested.emit(ids))
 
+        removable_ids = [
+            j.id for j in jobs if j.status not in (JobStatus.COMPRESSING, JobStatus.ANALYZING)
+        ]
+        menu.addSeparator()
+        clear_label = "Clear Selected File" if len(jobs) == 1 else f"Clear Selected Files ({len(jobs)})"
+        act_clear_sel = menu.addAction(clear_label)
+        act_clear_sel.setEnabled(bool(removable_ids))
+        act_clear_sel.triggered.connect(lambda: self.remove_selected_requested.emit(list(ids)))
+
         menu.exec(self.table.viewport().mapToGlobal(pos))
+
+    def _on_delete_key(self) -> None:
+        ids = self.selected_job_ids()
+        if ids:
+            self.remove_selected_requested.emit(ids)
 
     def _set_action_buttons(self, row: int, job: JobItem) -> None:
         container = QWidget()
