@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pdf-compressor"
-version = "1.0.1"
+version = "1.0.2"
 description = "Production-quality Windows desktop PDF Compressor with hybrid Ghostscript, pikepdf, PyMuPDF, JBIG2, and JPEG 2000 pipelines."
 readme = "README.md"
 requires-python = ">=3.11"

@@ -40,7 +40,7 @@ PDF Compressor/
     └── ui/
         ├── main_window.py          # Main PySide6 window, toolbar, worker signals, password prompt, theme toggle
         ├── queue_widget.py         # Drag-and-drop batch queue table with inline progress bars & per-row actions
-        ├── settings_panel.py       # Preset manager, Target File-Size box, and 5 granular settings tabs
+        ├── settings_panel.py       # Preset/Engine card, Target File-Size box, and 5 engine-aware settings tabs
         ├── inspector_dialog.py     # Before/After Inspector (Estimator, Visual Diff canvas, Size Breakdown chart/table)
         ├── theme.py                # Fusion Dark & Light QSS stylesheets and category chart color tokens
         └── tooltips.py             # Rich HTML hover tooltip builders for all controls, cells, and chart segments

@@ -83,6 +83,17 @@ def format_tooltip(
     return "".join(parts)
 
 
+def append_tooltip_note(base_html: str, label: str, message: str) -> str:
+    """Append an italicized note paragraph before `</qt>` in an existing rich-text tooltip."""
+    note_html = (
+        f'<p style="margin-top:5px; margin-bottom:0px;">'
+        f"<i><b>{html.escape(label)}:</b> {html.escape(message)}</i></p>"
+    )
+    if base_html.endswith("</qt>"):
+        return f"{base_html[:-5]}{note_html}</qt>"
+    return f"<qt>{base_html}{note_html}</qt>"
+
+
 def set_tooltip(widget: QWidget, text: str, *, always_show: bool = True) -> None:
     """Attach a tooltip to `widget`, keep it visible until leave/key, and allow hover when disabled."""
     widget.setToolTip(text)
@@ -331,15 +342,15 @@ QUEUE_TOOLTIPS: dict[str, str] = {
 SETTINGS_TAB_TOOLTIPS: dict[int, str] = {
     0: format_tooltip(
         "Images Tab",
-        "Configure raster image downsampling DPIs and thresholds, resampling filter, image codec (Auto/JPEG/JPEG 2000/Indexed Flate/Lossless), quality, perceptual SSIM floor, and color conversion.",
+        "Configure standard and born-digital raster image downsampling, codec, quality, perceptual SSIM floor, color conversion, image optimizations, and Acrobat-Max scanned photo & Hybrid MRC page routing.",
     ),
     1: format_tooltip(
         "1-Bit & JBIG2 Tab",
-        "Configure scanned-page binarization (Sauvola/Otsu/Fixed), scan cleanup (de-yellowing, despeckle, margin/punch-hole removal, stroke smoothing, deskew), JBIG2 vs. CCITT Group 4 encoding, Hybrid MRC mixed-page decomposition, and photo page routing.",
+        "Configure Acrobat-Max scanned-page 1-bit routing, binarization (Sauvola/Otsu/Fixed), scan cleanup (de-yellowing, despeckle, margin/punch-hole removal, stroke smoothing, deskew), and JBIG2 vs. CCITT Group 4 encoding.",
     ),
     2: format_tooltip(
         "Structure Tab",
-        "Choose the compression engine (Auto, Acrobat-Max, Ghostscript, Python), target PDF version, font subsetting, invisible OCR font zeroing, vector stream compaction, deduplication, object streams, and Fast Web View linearization.",
+        "Configure target PDF version, font subsetting, invisible OCR font zeroing, Flate/Zopfli stream recompression, vector coordinate compaction, resource pruning, deduplication, object streams, and Fast Web View linearization.",
     ),
     3: format_tooltip(
         "Cleanup Tab",
@@ -433,6 +444,14 @@ SETTINGS_TOOLTIPS: dict[str, str] = {
         ],
     ),
     # Images Tab
+    "g_img_std": format_tooltip(
+        "Standard & Born-Digital Images",
+        "Controls raster image downsampling, codec, quality, and color space conversion for Ghostscript/Python pipelines and for embedded images on born-digital pages in Acrobat-Max mode.",
+    ),
+    "g_img_opt": format_tooltip(
+        "Image Optimizations",
+        "Targeted lossless and safe raster cleanup passes applied to embedded PDF image streams.",
+    ),
     "chk_downsample": format_tooltip(
         "Enable Image Downsampling",
         "Allow raster images whose effective resolution exceeds their Threshold DPI to be resized down to their Target DPI.",
@@ -565,9 +584,18 @@ SETTINGS_TOOLTIPS: dict[str, str] = {
         ],
     ),
     # 1-Bit & JBIG2 Tab
+    "acrobat_engine_hint": format_tooltip(
+        "Acrobat-Style Maximum Hybrid Only",
+        "1-bit scan binarization, scan preprocessing, JBIG2/CCITT routing, and Hybrid MRC / scanned photo settings only run when Compression Engine is set to 'Acrobat-Style Maximum Hybrid'.",
+        tip="Select 'Acrobat-Style Maximum Hybrid' in Preset & Compression Mode above to enable these controls.",
+    ),
     "g_bin": format_tooltip(
-        "1-Bit Monochrome & Binarization",
-        "Controls how scanned pages in Acrobat-Max mode are cleaned, thresholded into razor-sharp 1-bit black-and-white images, and encoded with JBIG2 or CCITT Group 4.",
+        "1-Bit Routing & Binarization",
+        "Controls how scanned pages in Acrobat-Max mode are routed to 1-bit monochrome and thresholded into crisp black-and-white text scans.",
+    ),
+    "g_scan_clean": format_tooltip(
+        "Scan Cleanup & Preprocessing",
+        "Pre-binarization and morphological cleanup filters applied to scanned text pages in Acrobat-Max mode to improve legibility and JBIG2/CCITT compression.",
     ),
     "mono_mode": format_tooltip(
         "1-Bit Monochrome Routing Mode",
@@ -698,8 +726,8 @@ SETTINGS_TOOLTIPS: dict[str, str] = {
         caution="Disabled when JBIG2 Mode is Lossless or CCITT Group 4 Only is active.",
     ),
     "g_photo": format_tooltip(
-        "Mixed MRC & Photo Pages (Acrobat-Max)",
-        "Controls how Acrobat-Max handles compound scanned pages (text mixed with photos/color highlights) and full-page continuous-tone photographs.",
+        "Scanned Photo & Mixed MRC Pages (Acrobat-Max)",
+        "Controls how the Acrobat-Style Maximum Hybrid engine compresses compound scanned pages (text mixed with photos/color highlights) and full-page continuous-tone scanned photographs.",
     ),
     "mixed_mode": format_tooltip(
         "Mixed Text + Color Page Strategy",
@@ -736,6 +764,14 @@ SETTINGS_TOOLTIPS: dict[str, str] = {
         tip="Mapped to OpenJPEG PSNR dB (25–49 dB, lossless at 99–100) for JPEG 2000, or standard encoder quality for JPEG.",
     ),
     # Structure Tab
+    "g_struct_fmt": format_tooltip(
+        "PDF Format & Fonts",
+        "Controls output PDF version compatibility and font-program size reduction.",
+    ),
+    "g_struct_opt": format_tooltip(
+        "Streams & Object Optimization",
+        "Structural PDF optimizations that shrink content streams, deduplicate shared resources, pack cross-reference tables, and optimize web streaming.",
+    ),
     "engine": format_tooltip(
         "Compression Engine",
         "Core processing pipeline used to optimize and rebuild each PDF.",
@@ -816,6 +852,14 @@ SETTINGS_TOOLTIPS: dict[str, str] = {
         caution="Not recommended — rasterizing destroys crisp scalable vector text, searchable/selectable text layers, and vector sharpness. Only use on pathological vector CAD/GIS PDFs with millions of tiny overlapping paths.",
     ),
     # Cleanup Tab
+    "g_clean_meta": format_tooltip(
+        "Metadata & Private Data",
+        "Strips non-rendering document metadata, editor round-trip blobs (/PieceInfo), pre-rendered thumbnails, and CMYK output-intent ICC profiles.",
+    ),
+    "g_clean_elem": format_tooltip(
+        "Interactive & Document Elements",
+        "Strips or flattens annotations, bookmarks, hyperlinks, scripts, embedded attachments, accessibility tags, hidden layers, and interactive AcroForm fields.",
+    ),
     "chk_strip_meta": format_tooltip(
         "Strip Document Info & XMP Metadata",
         "Deletes the PDF /Info dictionary (Author, Title, Subject, Creator, Producer, timestamps) and XML /Metadata (XMP) packets from the catalog and every page.",

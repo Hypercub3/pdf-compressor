@@ -43,6 +43,16 @@ QGroupBox::title {
     padding: 0 5px;
     color: #93C5FD;
 }
+QGroupBox:disabled {
+    background-color: #181B22;
+    border-color: #242936;
+}
+QGroupBox::title:disabled {
+    color: #5B6B82;
+}
+QLabel:disabled, QCheckBox:disabled, QRadioButton:disabled {
+    color: #6B7280;
+}
 QPushButton {
     background-color: #272D3A;
     color: #F3F4F6;
@@ -105,6 +115,11 @@ QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QPlainTextEdit, QTextEdit {
     border-radius: 5px;
     padding: 4px 8px;
     selection-background-color: #2563EB;
+}
+QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled, QPlainTextEdit:disabled, QTextEdit:disabled {
+    background-color: #161920;
+    color: #6B7280;
+    border-color: #262B36;
 }
 QComboBox::drop-down {
     border: none;
@@ -178,6 +193,12 @@ QSlider::handle:horizontal {
     height: 14px;
     margin: -4px 0;
     border-radius: 7px;
+}
+QSlider::groove:horizontal:disabled {
+    background: #222733;
+}
+QSlider::handle:horizontal:disabled {
+    background: #475569;
 }
 QFrame#NoticeBanner {
     background-color: #2A2417;
@@ -253,6 +274,16 @@ QGroupBox::title {
     padding: 0 5px;
     color: #1D4ED8;
 }
+QGroupBox:disabled {
+    background-color: #F8FAFC;
+    border-color: #E2E8F0;
+}
+QGroupBox::title:disabled {
+    color: #94A3B8;
+}
+QLabel:disabled, QCheckBox:disabled, QRadioButton:disabled {
+    color: #94A3B8;
+}
 QPushButton {
     background-color: #FFFFFF;
     color: #1E293B;
@@ -316,6 +347,11 @@ QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QPlainTextEdit, QTextEdit {
     padding: 4px 8px;
     selection-background-color: #2563EB;
 }
+QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled, QPlainTextEdit:disabled, QTextEdit:disabled {
+    background-color: #F1F5F9;
+    color: #94A3B8;
+    border-color: #E2E8F0;
+}
 QTabWidget::pane {
     border: 1px solid #DCE3EE;
     border-radius: 6px;
@@ -378,6 +414,12 @@ QSlider::handle:horizontal {
     height: 14px;
     margin: -4px 0;
     border-radius: 7px;
+}
+QSlider::groove:horizontal:disabled {
+    background: #E2E8F0;
+}
+QSlider::handle:horizontal:disabled {
+    background: #94A3B8;
 }
 QFrame#NoticeBanner {
     background-color: #FEF3C7;

@@ -39,7 +39,7 @@ python -m pytest -v
 - **`tests/test_cli_and_ui.py`**:
   - End-to-end CLI `compress` and `analyze --json` tests (including PDF 1.3 CCITT G4 enforcement).
   - Real Ghostscript pipeline integration test (automatically skipped if Ghostscript is not installed).
-  - Offscreen PySide6 GUI smoke tests (`QT_QPA_PLATFORM=offscreen`) exercising `MainWindow`, `SettingsPanel` codec controls, `InspectorDialog` per-page overrides, Output Size Estimator UI updates, and rich HTML hover tooltips.
+  - Offscreen PySide6 GUI smoke tests (`QT_QPA_PLATFORM=offscreen`) exercising `MainWindow`, `SettingsPanel` codec controls, engine-aware auto-dimming and dynamic disabled-state hover tooltips, `InspectorDialog` per-page overrides, Output Size Estimator UI updates, and rich HTML hover tooltips.
 
 Run a targeted subset:
 
@@ -82,13 +82,13 @@ python build_exe.py --onefile
 
 ## 4. Release Packaging & Checksums
 
-When preparing a release (e.g., `releases/v1.0.1/`):
+When preparing a release (e.g., `releases/v1.0.2/`):
 
 1. Bump `__version__` in `src/pdf_compressor/__init__.py` and `version` in `pyproject.toml`.
 2. Run `python -m pytest -v` and confirm all tests pass.
-3. Build both distributions (`python build_exe.py` and `python build_exe.py --onefile`), zip `dist\PDFCompressor\` as `PDFCompressor-vX.Y.Z-win64-portable.zip`, and copy `dist\PDFCompressor.exe` as `PDFCompressor-vX.Y.Z-win64.exe`.
+3. Build both distributions (`python build_exe.py` and `python build_exe.py --onefile`), zip the clean `PDFCompressor` output folder (with `README.md`, excluding any local `preferences.json`/`custom_presets.json`) as `PDFCompressor-vX.Y.Z-win64-portable.zip`, and copy `dist\PDFCompressor.exe` as `PDFCompressor-vX.Y.Z-win64.exe`.
 4. Generate SHA-256 verification checksums in PowerShell:
 
 ```powershell
-Get-FileHash .\PDFCompressor-v1.0.1-win64-portable.zip, .\PDFCompressor-v1.0.1-win64.exe -Algorithm SHA256
+Get-FileHash .\PDFCompressor-v1.0.2-win64-portable.zip, .\PDFCompressor-v1.0.2-win64.exe -Algorithm SHA256
 ```

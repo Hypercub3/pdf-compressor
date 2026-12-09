@@ -23,8 +23,8 @@ The main window is split into three areas:
    - **Encrypted PDFs**: If a queued PDF requires a password, an interactive password dialog prompts for it and re-queues the file automatically when submitted.
    - The bottom **Telemetry Log** records per-file compression summaries, warnings (such as fallback notices or unreachable target-size floors), and live Target File-Size pass telemetry.
 3. **Right Pane — Preset & Granular Settings Panel**:
-   - **Preset & Compression Mode** card at the top, followed by five tabbed sections: **Images**, **1-Bit & JBIG2**, **Structure**, **Cleanup**, and **Output & Tools**.
-   - Every control, dropdown item, table cell, and chart segment provides rich hover tooltips explaining what it does and when to adjust it.
+   - **Preset & Compression Mode** card at the top (Preset selector & actions, **Compression Engine**, and Preset vs. Target File Size toggle), followed by five tabbed sections: **Images**, **1-Bit & JBIG2**, **Structure**, **Cleanup**, and **Output & Tools**.
+   - Every control, dropdown item, table cell, and chart segment provides rich hover tooltips explaining what it does and when to adjust it — including dynamic explanations on dimmed controls when a non-Acrobat-Max engine is selected.
 
 ---
 
@@ -32,13 +32,22 @@ The main window is split into three areas:
 
 ### Preset Management
 
-The preset dropdown lists the 6 built-in presets (defaulting to **Acrobat-Style Maximum Compression** on startup) followed by your saved custom presets:
+The preset dropdown lists the 6 built-in presets (defaulting to **Acrobat-Style Maximum Compression** on startup) followed by your saved custom presets, with preset management actions on the left and JSON file I/O on the right:
 
 - **Save**: Saves the current control values as a new custom preset in `custom_presets.json`.
 - **Update**: Overwrites the currently selected custom preset (disabled for built-in presets).
 - **Duplicate**: Clones any built-in or custom preset into a new editable custom preset.
 - **Delete**: Deletes the currently selected custom preset.
 - **Import / Export**: Imports or exports standalone `.json` preset files that can also be passed directly to the CLI via `--preset path\to\preset.json`.
+
+### Compression Engine
+
+- **Compression Engine**: Top-level pipeline selector always visible across every settings tab:
+  - `Auto (Ghostscript / Python)` — Uses Ghostscript `pdfwrite` when installed, or falls back to the pure-Python `pikepdf`/`Pillow` engine.
+  - `Acrobat-Style Maximum Hybrid` — Intelligent page-by-page pipeline (vector preservation, 1-bit JBIG2/CCITT text scans, Hybrid MRC / ROI cutouts, and JPX/JPEG photo routing).
+  - `Ghostscript (pdfwrite)` — Forces Ghostscript distiller compression plus `pikepdf` post-cleanup.
+  - `Python (pikepdf + Pillow)` — Pure-Python structural and in-place XObject optimizer (no external CLI tools required).
+- When **Compression Engine** is set to anything other than `Acrobat-Style Maximum Hybrid`, Acrobat-Max-only sections (**Scanned Photo & Mixed MRC Pages** in **Images** and all groups in **1-Bit & JBIG2**) automatically dim visually in both Dark and Light themes, and hovering any dimmed group, control, label, or tab header explains why it is inactive and which engine enables it.
 
 ### Compression Mode Radio Toggle
 
@@ -55,88 +64,90 @@ The preset dropdown lists the 6 built-in presets (defaulting to **Acrobat-Style 
 
 ### Tab 1: Images
 
-Controls downsampling and recompression for standard engines and for embedded graphics on born-digital vector pages in Acrobat-Max mode:
+Organized into three groups covering standard/born-digital raster optimization and Acrobat-Max scanned photo & Hybrid MRC routing:
 
-- **Enable Image Downsampling**: Master toggle for DPI downsampling.
-- **Color / Gray / Mono Target & Threshold DPI**: An image is only downsampled when its effective rendered DPI exceeds the **Threshold DPI** (e.g., `150 / 225 DPI` downsamples images above 225 DPI down to 150 DPI).
-- **Downsample Filter**: `Bicubic` (smooth, best for photos), `Average` (box filter, reduces moiré), or `Subsample` (nearest-neighbor, fastest).
-- **Image Codec**:
-  - `Auto (Photo JPEG / UI Indexed Shootout)` — Evaluates progressive JPEG vs. `/Indexed` PNG-Predictor-15 Flate for UI/diagrams/screenshots and picks the smallest stream.
-  - `JPEG (/DCTDecode Progressive)` — Progressive/Huffman-optimized JPEG.
-  - `JPEG 2000 (/JPXDecode)` — OpenJPEG JP2 streams.
-  - `Indexed Flate (UI / Diagrams)` — Quantized palette-indexed Flate with PNG Predictor 15.
-  - `Flate / Lossless (PNG Predictor 15)` — Lossless Flate compression.
-  - `JBIG2` — Monochrome JBIG2 codec selection.
-- **JPEG / JP2 Quality**: `1`–`100` slider (mapped to JPEG quality, Ghostscript Distiller QFactor, or OpenJPEG PSNR dB `25–49 dB`, with `99–100` triggering lossless JP2).
-- **Perceptual SSIM Floor**: `Off (Fixed Quality)` or `0.51`–`0.99` (e.g., `0.96`). When enabled, automatically steps encoder quality upward in increments of `+8` (up to `95`) whenever fast 8×8 luminance SSIM falls below the floor.
-- **Color Conversion**: `Original`, `Convert to sRGB` (ICC-accurate CMYK → sRGB via `ImageCms`), `Convert to Grayscale`, or `Convert to Monochrome B&W`.
-- **Image Cleanup Checkboxes**:
+- **Standard & Born-Digital Images** *(applies to Ghostscript/Python pipelines and embedded graphics on born-digital pages in Acrobat-Max)*:
+  - **Enable Image Downsampling**: Master toggle for DPI downsampling.
+  - **Color / Gray / Mono Target & Threshold DPI**: An image is only downsampled when its effective rendered DPI exceeds the **Threshold DPI** (e.g., `150 / 225 DPI` downsamples images above 225 DPI down to 150 DPI).
+  - **Downsample Filter**: `Bicubic` (smooth, best for photos), `Average` (box filter, reduces moiré), or `Subsample` (nearest-neighbor, fastest).
+  - **Image Codec**:
+    - `Auto (Photo JPEG / UI Indexed Shootout)` — Evaluates progressive JPEG vs. `/Indexed` PNG-Predictor-15 Flate for UI/diagrams/screenshots and picks the smallest stream.
+    - `JPEG (/DCTDecode Progressive)` — Progressive/Huffman-optimized JPEG.
+    - `JPEG 2000 (/JPXDecode)` — OpenJPEG JP2 streams.
+    - `Indexed Flate (UI / Diagrams)` — Quantized palette-indexed Flate with PNG Predictor 15.
+    - `Flate / Lossless (PNG Predictor 15)` — Lossless Flate compression.
+    - `JBIG2` — Monochrome JBIG2 codec selection.
+  - **JPEG / JP2 Quality**: `1`–`100` slider (mapped to JPEG quality, Ghostscript Distiller QFactor, or OpenJPEG PSNR dB `25–49 dB`, with `99–100` triggering lossless JP2).
+  - **Perceptual SSIM Floor**: `Off (Fixed Quality)` or `0.51`–`0.99` (e.g., `0.96`). When enabled, automatically steps encoder quality upward in increments of `+8` (up to `95`) whenever fast 8×8 luminance SSIM falls below the floor.
+  - **Color Conversion**: `Original`, `Convert to sRGB` (ICC-accurate CMYK → sRGB via `ImageCms`), `Convert to Grayscale`, or `Convert to Monochrome B&W`.
+- **Image Optimizations**:
   - *Auto-demote neutral RGB images to Grayscale*
   - *Optimize `/SMask` alpha & drop all-opaque masks*
   - *Trim hidden off-page pixels on unshared images*
   - *Losslessly strip JPEG EXIF/APPn bloat in Lossless mode*
+- **Scanned Photo & Mixed MRC Pages (Acrobat-Max)** *(auto-dimmed with hover explanations when `Compression Engine ≠ Acrobat-Style Maximum Hybrid`)*:
+  - **Mixed Text+Color Pages**: `Auto (Hybrid MRC / ROI Cutout)`, `Hybrid 2/3-Layer MRC`, `1-Bit Base + Photo ROI Cutouts`, or `Off (Whole-Page Photo)`.
+  - **MRC Background DPI**: `72`–`250 DPI` (default `120 DPI`; disabled when Mixed Text+Color Pages is `Off`).
+  - **Photo Target DPI**: `72`–`300 DPI` (default `150 DPI`).
+  - **Photo / MRC Codec**: `JPEG 2000 (/JPXDecode)` or `JPEG (/DCTDecode)`.
+  - **Photo / MRC Quality**: `1`–`100` (default `70`).
 
 ### Tab 2: 1-Bit & JBIG2
 
-Controls the **Acrobat-Style Maximum Compression** scan pipeline:
+Controls the **Acrobat-Style Maximum Compression** 1-bit monochrome scan pipeline (displays an engine-scope hint and auto-dims all groups with hover explanations whenever `Compression Engine ≠ Acrobat-Style Maximum Hybrid`):
 
-- **1-Bit Monochrome & Binarization**:
+- **1-Bit Routing & Binarization**:
   - **1-Bit Mode**: `Auto (Intelligent)`, `Force All Scans`, or `Off (Keep Color/Gray)`.
   - **1-Bit Codec**: `Auto (Smart 1-Bit)` (JBIG2 for dense text + CCITT G4 for sparse line art/single pages), `JBIG2`, or `CCITT Group 4 Only` (disables the JBIG2 sub-mode group and guarantees universal lossless `/CCITTFaxDecode`).
   - **Text Scan DPI**: `150`–`600 DPI` (default `300 DPI`).
   - **Binarization**: `Auto (Sauvola / Otsu)`, `Sauvola (Local Adaptive)`, `Otsu (Global)`, or `Fixed Threshold` (`20`–`240`, default `160`).
   - **Darkness / Bleed Bias**: `-100%` (lighter, suppresses page bleed-through) to `+100%` (darker ink for faint scans).
-  - **Scan Hygiene Toggles**:
-    - *Background Normalization / De-yellowing* (removes yellowed paper cast and uneven lighting/gutter shadows)
-    - *Auto-Despeckle* (removes isolated 1–3 px scanner dust)
-    - *Clean scanner border bars & margin punch holes*
-    - *Smooth 1-px stroke notches* (topology-preserving kFill smoother that boosts JBIG2/CCITT ratios)
-    - *Auto-deskew tilted scans* (automatically skipped on pages with invisible OCR text so selectable text boxes stay aligned)
   - **Halftone/Photo Protect**: `0%` (aggressive 1-bit) to `100%` (strict protection of continuous-tone photos and halftones; default `55%`).
+  - *Force rasterize born-digital vector pages (not recommended)* — Routes even clean born-digital vector pages into the scan rasterization pipeline.
+- **Scan Cleanup & Preprocessing**:
+  - *Background Normalization / De-yellowing* (removes yellowed paper cast and uneven lighting/gutter shadows)
+  - *Auto-Despeckle* (removes isolated 1–3 px scanner dust)
+  - *Clean scanner border bars & margin punch holes*
+  - *Smooth 1-px stroke notches* (topology-preserving kFill smoother that boosts JBIG2/CCITT ratios)
+  - *Auto-deskew tilted scans* (automatically skipped on pages with invisible OCR text so selectable text boxes stay aligned)
 - **JBIG2 Symbol Encoding Options**:
   - **JBIG2 Mode**: `Lossless (Exact, No Substitution)`, `Safe High-Threshold Symbol`, or `Lossy Symbol + Multi-Page JBIG2Globals`.
   - **Safe Symbol Threshold**: `0.90`–`0.98` (default `0.92`, active in Safe Symbol mode).
   - **JBIG2Globals Chunk**: `10`–`300` pages per shared symbol dictionary (default `75`).
-- **Mixed MRC & Photo Pages (Acrobat-Max)**:
-  - **Mixed Text+Color Pages**: `Auto (Hybrid MRC / ROI Cutout)`, `Hybrid 2/3-Layer MRC`, `1-Bit Base + Photo ROI Cutouts`, or `Off (Whole-Page Photo)`.
-  - **MRC Background DPI**: `72`–`250 DPI` (default `120 DPI`).
-  - **Photo Target DPI**: `72`–`300 DPI` (default `150 DPI`).
-  - **Photo / MRC Codec**: `JPEG 2000 (/JPXDecode)` or `JPEG (/DCTDecode)`.
-  - **Photo / MRC Quality**: `1`–`100` (default `70`).
 
 ### Tab 3: Structure
 
-- **Compression Engine**: `Auto (Ghostscript / Python)`, `Acrobat-Style Maximum Hybrid`, `Ghostscript (pdfwrite)`, or `Python (pikepdf + Pillow)`.
-- **Target PDF Version**: `1.5` (default; enables compressed object streams), `1.4`, `1.3`, `1.2`, or `1.7`. Setting `< 1.4` automatically disables JBIG2 in favor of CCITT Group 4; setting `< 1.5` disables object streams.
-- **Structural Optimizations**:
+- **PDF Format & Fonts**:
+  - **Target PDF Version**: `1.5` (default; enables compressed object streams), `1.4`, `1.3`, `1.2`, or `1.7`. Setting `< 1.4` automatically disables JBIG2 in favor of CCITT Group 4; setting `< 1.5` disables object streams.
   - *Subset embedded fonts (PyMuPDF & Ghostscript)*
   - *Zero-byte embedded fonts used solely for invisible OCR (`3 Tr`)*
+- **Streams & Object Optimization**:
   - *Compress & recompress Flate content streams*
   - *Compact vector path coordinate precision (`0.01 pt`)*
   - *Prune unused per-page font & XObject resource entries*
   - *Enable PDF 1.5+ compressed object streams*
   - *Deduplicate identical image, font & ICC XObjects*
-  - *Strip `/PieceInfo` private application data*
   - *Remove unreferenced / orphaned objects*
   - *Linearize for Fast Web View*
-  - *Force rasterize born-digital vector pages (not recommended)*
 
 ### Tab 4: Cleanup
 
-Granular stripping of non-essential and privacy-sensitive PDF data:
+Granular stripping of non-essential and privacy-sensitive PDF data, organized into two groups:
 
-- Strip Document Info & XMP metadata
-- Strip `/PieceInfo` private app data
-- Strip embedded page thumbnails (`/Thumb`)
-- Strip annotations & comments (preserves `/Link` and `/Widget` unless those options are also enabled)
-- Strip bookmarks / outlines (`/Outlines`)
-- Strip hyperlinks (`/Link` annotations)
-- Strip JavaScript & document/page/annotation actions (`/OpenAction`, `/AA`, `/Names/JavaScript`)
-- Strip embedded file attachments (`/AF`, `/Names/EmbeddedFiles`)
-- Strip accessibility structure tags (`/StructTreeRoot`, `/MarkInfo`, `/StructParents`)
-- Strip hidden Optional Content layers (permanently `OFF` OCGs)
-- Strip `/OutputIntents` CMYK ICC profiles
-- **AcroForm Fields**: `Keep Form Fields`, `Flatten Form Fields` (bakes widget appearances into page content via PyMuPDF), or `Remove Form Fields`.
+- **Metadata & Private Data**:
+  - Strip Document Info & XMP metadata
+  - Strip `/PieceInfo` private app data *(single authoritative toggle controlling `/PieceInfo` removal)*
+  - Strip embedded page thumbnails (`/Thumb`)
+  - Strip `/OutputIntents` CMYK ICC profiles
+- **Interactive & Document Elements**:
+  - Strip annotations & comments (preserves `/Link` and `/Widget` unless those options are also enabled)
+  - Strip bookmarks / outlines (`/Outlines`)
+  - Strip hyperlinks (`/Link` annotations)
+  - Strip JavaScript & document/page/annotation actions (`/OpenAction`, `/AA`, `/Names/JavaScript`)
+  - Strip embedded file attachments (`/AF`, `/Names/EmbeddedFiles`)
+  - Strip accessibility structure tags (`/StructTreeRoot`, `/MarkInfo`, `/StructParents`)
+  - Strip hidden Optional Content layers (permanently `OFF` OCGs)
+  - **AcroForm Fields**: `Keep Form Fields`, `Flatten Form Fields` (bakes widget appearances into page content via PyMuPDF), or `Remove Form Fields`.
 
 ### Tab 5: Output & Tools
 

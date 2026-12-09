@@ -401,3 +401,70 @@ def test_pyside6_detailed_hover_tooltips_coverage(tmp_path: Path) -> None:
     app.processEvents()
 
 
+def test_settings_panel_reorganization_and_engine_dimming() -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from pdf_compressor.ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    win = MainWindow()
+    sp = win.settings_panel
+
+    # Verify relocated controls live in their new homes
+    assert not hasattr(sp, "chk_struct_piece")
+    assert sp.tabs.widget(0).isAncestorOf(sp.group_photo_mrc)
+    assert sp.tabs.widget(1).isAncestorOf(sp.group_bin)
+    assert sp.tabs.widget(1).isAncestorOf(sp.group_scan_clean)
+    assert sp.tabs.widget(1).isAncestorOf(sp.group_jbig2)
+    assert sp.tabs.widget(1).isAncestorOf(sp.chk_force_raster)
+    assert not sp.tabs.widget(2).isAncestorOf(sp.combo_engine)
+
+    # Single authoritative /PieceInfo checkbox syncs both cleanup & structure flags
+    sp.chk_strip_piece.setChecked(False)
+    s_unchecked = sp.collect_settings()
+    assert s_unchecked.cleanup.strip_piece_info is False
+    assert s_unchecked.structure.strip_piece_info is False
+
+    sp.chk_strip_piece.setChecked(True)
+    s_checked = sp.collect_settings()
+    assert s_checked.cleanup.strip_piece_info is True
+    assert s_checked.structure.strip_piece_info is True
+
+    # Default acrobat-max preset enables Acrobat-Max groups & hides the engine hint
+    assert sp.combo_engine.currentData() == EngineKind.ACROBAT_MAX
+    assert sp.group_photo_mrc.isEnabled() is True
+    assert sp.group_bin.isEnabled() is True
+    assert sp.group_scan_clean.isEnabled() is True
+    assert sp.group_jbig2.isEnabled() is True
+    assert sp.lbl_mono_engine_hint.isHidden() is True
+    base_photo_tip = sp.group_photo_mrc.toolTip()
+    assert "Disabled:" not in base_photo_tip
+
+    # Switching to Ghostscript auto-dims Acrobat-Max groups & explains why on hover
+    sp._set_combo_by_data(sp.combo_engine, EngineKind.GHOSTSCRIPT)
+    assert sp.group_photo_mrc.isEnabled() is False
+    assert sp.group_bin.isEnabled() is False
+    assert sp.group_scan_clean.isEnabled() is False
+    assert sp.group_jbig2.isEnabled() is False
+    assert sp.lbl_mono_engine_hint.isHidden() is False
+    assert "Ghostscript" in sp.lbl_mono_engine_hint.text()
+    for w in (sp.group_photo_mrc, sp.combo_mixed_mode, sp.group_bin, sp.group_scan_clean, sp.group_jbig2):
+        tip = w.toolTip()
+        assert "Disabled:" in tip and "Acrobat-Style Maximum Hybrid" in tip
+    assert "Acrobat-Style Maximum Hybrid" in sp.tabs.tabToolTip(1)
+
+    # Switching back to Acrobat-Max re-enables groups & restores base tooltips cleanly
+    sp._set_combo_by_data(sp.combo_engine, EngineKind.ACROBAT_MAX)
+    assert sp.group_photo_mrc.isEnabled() is True
+    assert sp.group_bin.isEnabled() is True
+    assert sp.group_scan_clean.isEnabled() is True
+    assert sp.group_jbig2.isEnabled() is True
+    assert sp.lbl_mono_engine_hint.isHidden() is True
+    assert sp.group_photo_mrc.toolTip() == base_photo_tip
+    assert "Disabled:" not in sp.combo_mixed_mode.toolTip()
+
+    win.close()
+    app.processEvents()
+
+
