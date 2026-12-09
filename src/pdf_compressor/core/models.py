@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import sys
 import uuid
 from dataclasses import asdict, dataclass, field, fields
 from enum import Enum
@@ -877,13 +878,63 @@ def get_builtin_preset(preset_id: str) -> Preset:
     raise KeyError(f"Unknown built-in preset: {preset_id}")
 
 
+def _is_writable_dir(path: Path) -> bool:
+    """Return True if *path* exists (or can be created) and accepts new files."""
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / f".pdfcompressor_write_probe_{os.getpid()}_{uuid.uuid4().hex[:6]}"
+        probe.write_bytes(b"")
+        probe.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def _is_portable_frozen_build(exe_dir: Path, meipass: str | None) -> bool:
+    """Detect whether the running frozen executable is a portable (`--onedir`) build.
+
+    In PyInstaller `--onedir` builds, `sys._MEIPASS` points to `exe_dir` (v5) or
+    `exe_dir/_internal` (v6+), whereas `--onefile` builds unpack into a temporary
+    `_MEI*` directory. A `portable.txt` marker file next to the executable also
+    explicitly opts any frozen build into portable storage.
+    """
+    if (exe_dir / "portable.txt").is_file():
+        return True
+    if not meipass:
+        return False
+    try:
+        meipass_path = Path(meipass).resolve()
+        return meipass_path == exe_dir or (
+            meipass_path.parent == exe_dir and not meipass_path.name.startswith("_MEI")
+        )
+    except OSError:
+        return False
+
+
+def resolve_default_config_dir() -> Path:
+    """Resolve the default directory for `preferences.json` and `custom_presets.json`.
+
+    - Portable (`--onedir`) builds (or any frozen build with a `portable.txt` marker)
+      store configuration locally alongside `PDFCompressor.exe`, falling back to
+      `%APPDATA%\\PDFCompressor` if the executable directory is not writable.
+    - Standalone (`--onefile`) executables and Python source runs use
+      `%APPDATA%\\PDFCompressor` (or `~\\PDFCompressor` if `APPDATA` is unset).
+    """
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        meipass = getattr(sys, "_MEIPASS", None)
+        if _is_portable_frozen_build(exe_dir, meipass) and _is_writable_dir(exe_dir):
+            return exe_dir
+    appdata = os.environ.get("APPDATA") or str(Path.home())
+    return Path(appdata) / "PDFCompressor"
+
+
 class PresetStore:
     """Persists custom user presets and application preferences as JSON."""
 
     def __init__(self, config_dir: Path | None = None) -> None:
         if config_dir is None:
-            appdata = os.environ.get("APPDATA") or str(Path.home())
-            config_dir = Path(appdata) / "PDFCompressor"
+            config_dir = resolve_default_config_dir()
         self.config_dir = config_dir
         self.presets_file = self.config_dir / "custom_presets.json"
         self.prefs_file = self.config_dir / "preferences.json"

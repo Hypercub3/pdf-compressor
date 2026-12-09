@@ -47,6 +47,7 @@ from pdf_compressor.core.models import (
     PresetStore,
     ToolPaths,
     get_builtin_preset,
+    resolve_default_config_dir,
 )
 from pdf_compressor.core.tools import CancellationToken, ToolInfo
 from pdf_compressor.core.worker import compress_pdf
@@ -762,6 +763,55 @@ def test_keep_original_if_compressed_is_larger_and_preset_store(tmp_path: Path) 
     imported = store.import_preset(exported)
     assert imported.settings.mono.mono_codec == MonoCodec.CCITT
     assert any(p.name == "Archival CCITT G4" for p in store.list_presets())
+
+
+def test_preset_store_portable_vs_appdata_config_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    appdata = tmp_path / "RoamingAppData"
+    appdata.mkdir()
+    monkeypatch.setenv("APPDATA", str(appdata))
+
+    # 1. Source (non-frozen) run -> %APPDATA%/PDFCompressor
+    monkeypatch.delattr("sys.frozen", raising=False)
+    monkeypatch.delattr("sys._MEIPASS", raising=False)
+    assert resolve_default_config_dir() == appdata / "PDFCompressor"
+
+    # 2. Portable (--onedir, PyInstaller 6 _internal layout) -> alongside PDFCompressor.exe
+    portable_dir = tmp_path / "PortableApp"
+    (portable_dir / "_internal").mkdir(parents=True)
+    fake_exe = portable_dir / "PDFCompressor.exe"
+    fake_exe.write_bytes(b"")
+    monkeypatch.setattr("sys.frozen", True, raising=False)
+    monkeypatch.setattr("sys.executable", str(fake_exe))
+    monkeypatch.setattr("sys._MEIPASS", str(portable_dir / "_internal"), raising=False)
+    store = PresetStore()
+    assert store.config_dir == portable_dir.resolve()
+    assert store.prefs_file == portable_dir.resolve() / "preferences.json"
+    assert store.presets_file == portable_dir.resolve() / "custom_presets.json"
+    store.save_preferences({"dark_theme": False})
+    assert (portable_dir / "preferences.json").is_file()
+
+    # 3. Standalone (--onefile) unpacked to _MEI* temp dir -> %APPDATA%/PDFCompressor
+    #    (even if the .exe itself sits inside the same parent Temp directory)
+    onefile_dir = tmp_path / "TempFolder"
+    mei_dir = onefile_dir / "_MEI987654"
+    mei_dir.mkdir(parents=True)
+    onefile_exe = onefile_dir / "PDFCompressor-v1.0.0-win64.exe"
+    onefile_exe.write_bytes(b"")
+    monkeypatch.setattr("sys.executable", str(onefile_exe))
+    monkeypatch.setattr("sys._MEIPASS", str(mei_dir), raising=False)
+    assert resolve_default_config_dir() == appdata / "PDFCompressor"
+
+    # 4. Standalone (--onefile) with explicit portable.txt marker -> alongside the .exe
+    (onefile_dir / "portable.txt").write_text("", encoding="utf-8")
+    assert resolve_default_config_dir() == onefile_dir.resolve()
+
+    # 5. Unwritable portable directory -> gracefully falls back to %APPDATA%/PDFCompressor
+    monkeypatch.setattr("sys.executable", str(fake_exe))
+    monkeypatch.setattr("sys._MEIPASS", str(portable_dir / "_internal"), raising=False)
+    monkeypatch.setattr("pdf_compressor.core.models._is_writable_dir", lambda _p: False)
+    assert resolve_default_config_dir() == appdata / "PDFCompressor"
 
 
 # ---------------------------------------------------------------------------

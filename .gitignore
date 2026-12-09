@@ -11,6 +11,12 @@ dist/
 .eggs/
 wheels/
 
+# Local release downloads & archives
+releases/
+PDFCompressor-*.exe
+PDFCompressor-*.zip
+SHA256SUMS.txt
+
 # Unit test / coverage caches
 .pytest_cache/
 .coverage

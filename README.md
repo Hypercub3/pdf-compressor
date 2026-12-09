@@ -70,9 +70,9 @@ python -m pytest -v
 ## Building a Standalone Windows `.exe`
 
 ```powershell
-# Folder distribution (faster startup):
+# Portable folder distribution (faster startup; stores preferences.json & custom_presets.json alongside PDFCompressor.exe):
 python build_exe.py
 
-# Single-file executable:
+# Single-file executable (stores config in %APPDATA%\PDFCompressor\, or alongside the .exe if a portable.txt file is present):
 python build_exe.py --onefile
 ```

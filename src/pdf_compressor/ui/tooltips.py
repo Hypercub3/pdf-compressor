@@ -368,7 +368,7 @@ SETTINGS_TOOLTIPS: dict[str, str] = {
     ),
     "btn_save_preset": format_tooltip(
         "Save Custom Preset",
-        "Save all current settings across every tab as a reusable custom preset stored in your user profile (%APPDATA%\\PDFCompressor\\custom_presets.json).",
+        "Save all current settings across every tab as a reusable custom preset stored in custom_presets.json (alongside PDFCompressor.exe in the portable build, or in %APPDATA%\\PDFCompressor\\ otherwise).",
         tip="Keep the active custom preset's name to update it in place, or enter a new name to create another.",
     ),
     "btn_update_preset": format_tooltip(
