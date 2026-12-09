@@ -350,7 +350,7 @@ def test_pyside6_detailed_hover_tooltips_coverage(tmp_path: Path) -> None:
         page_overrides={0: PageOverride.FORCE_1BIT_CCITT},
     )
     win.queue_widget.add_job(job)
-    for col in range(6):
+    for col in range(7):
         cell = win.queue_widget.table.item(0, col)
         assert cell is not None and "<qt>" in cell.toolTip()
     name_tip = win.queue_widget.table.item(0, 0).toolTip()
@@ -712,6 +712,108 @@ def test_pyside6_inspector_live_sync_file_switching_and_diff_tools(tmp_path: Pat
     assert dlg.spin_page.value() == 6
     assert dlg._preview_page_index == 5
     assert not dlg._retired_workers
+
+    dlg.close()
+    win.close()
+    app.processEvents()
+
+
+def test_pyside6_main_screen_per_file_overrides_and_inspector_scope(tmp_path: Path) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication, QComboBox
+
+    from pdf_compressor.ui.main_window import MainWindow
+
+    pdf1 = tmp_path / "doc_one.pdf"
+    pdf2 = tmp_path / "doc_two.pdf"
+    for p, txt in ((pdf1, "Doc One Page"), (pdf2, "Doc Two Page")):
+        doc = fitz.open()
+        _insert_scanned_page_with_ocr(doc, _make_text_scan_image(400, 500), ocr_text=txt)
+        doc.save(str(p))
+        doc.close()
+
+    app = QApplication.instance() or QApplication([])
+    win = MainWindow()
+    win._enqueue_paths([str(pdf1), str(pdf2)])
+    jobs = win.queue_widget.jobs()
+    assert len(jobs) == 2
+
+    # 1. Assign a preset override directly via row 0's inline Override dropdown
+    wrap0 = win.queue_widget.table.cellWidget(0, win.queue_widget.COL_OVERRIDE)
+    assert wrap0 is not None
+    combo0 = wrap0.findChild(QComboBox)
+    assert combo0 is not None
+    web_idx = next(i for i in range(combo0.count()) if combo0.itemData(i) == "web")
+    combo0.setCurrentIndex(web_idx)
+    app.processEvents()
+
+    j0 = win.queue_widget.get_job(jobs[0].id)
+    j1 = win.queue_widget.get_job(jobs[1].id)
+    assert j0 is not None and j0.settings_override is not None
+    assert j0.settings_override.preset_id == "web"
+    assert j0.override_label == "Web / Screen"
+    assert j1 is not None and j1.settings_override is None
+
+    # 2. Select row 1, adjust global quality to 42, and click "Pin Current Settings"
+    win.queue_widget.table.selectRow(1)
+    app.processEvents()
+    win.settings_panel.slider_quality.setValue(42)
+    app.processEvents()
+    win.btn_pin_override.click()
+    app.processEvents()
+
+    j1 = win.queue_widget.get_job(jobs[1].id)
+    assert j1 is not None and j1.settings_override is not None
+    assert j1.settings_override.images.quality == 42
+    assert j1.override_label == "Custom"
+
+    # Changing global quality afterwards does not alter row 1's pinned override
+    win.settings_panel.slider_quality.setValue(91)
+    app.processEvents()
+    assert j1.settings_override.images.quality == 42
+
+    # 3. Open Inspector on row 1 -> loads row 1's pinned override in "This File Only" scope
+    win._open_inspector(j1.id)
+    dlg = win._inspector_dialog
+    assert dlg is not None
+    if dlg._analyze_worker is not None:
+        dlg._analyze_worker.wait(5000)
+    app.processEvents()
+    assert dlg.live_drawer.edit_scope() == "file"
+    assert dlg.settings.images.quality == 42
+    assert dlg.live_drawer.slider_quality.value() == 42
+
+    # Editing quality in "This File Only" scope updates row 1's override without touching global SettingsPanel
+    dlg.live_drawer.slider_quality.setValue(55)
+    app.processEvents()
+    assert j1.settings_override.images.quality == 55
+    assert win.settings_panel.slider_quality.value() == 91
+
+    # Load into Panel loads row 1's override (55) into global SettingsPanel
+    win.btn_load_override.click()
+    app.processEvents()
+    assert win.settings_panel.slider_quality.value() == 55
+
+    # Switching Inspector scope back to Global clears row 1's file override
+    dlg.live_drawer.combo_edit_scope.setCurrentIndex(0)  # global
+    app.processEvents()
+    assert j1.settings_override is None
+
+    # 4. Page overrides & Reset to Global via main-screen strip on row 0
+    j0.page_overrides = {0: PageOverride.FORCE_1BIT_CCITT}
+    win.queue_widget.update_job(j0)
+    win.queue_widget.table.selectRow(0)
+    app.processEvents()
+    assert win.btn_clear_page_ov.isEnabled() is True
+    assert win.btn_reset_override.isEnabled() is True
+
+    win.btn_clear_page_ov.click()
+    app.processEvents()
+    assert j0.page_overrides == {}
+
+    win.btn_reset_override.click()
+    app.processEvents()
+    assert j0.settings_override is None
 
     dlg.close()
     win.close()

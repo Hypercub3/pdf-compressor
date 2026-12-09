@@ -261,6 +261,27 @@ MAIN_TOOLTIPS: dict[str, str] = {
         "Live Activity & Telemetry Log",
         "Displays real-time compression events, Target File-Size search pass telemetry (DPI, quality, resulting MB), per-file byte savings, timing, and warnings.",
     ),
+    "lbl_selected_override": format_tooltip(
+        "Selected File Override Status",
+        "Shows whether the selected queue file(s) use Global Settings, a per-file Preset Override, or Custom Pinned Settings, along with any per-page overrides.",
+    ),
+    "btn_pin_override": format_tooltip(
+        "Pin Current Settings to Selected File(s)",
+        "Snapshots the current right-hand Settings Panel configuration onto the selected queue file(s) as a dedicated Custom per-file override.",
+        tip="Pinned files keep their own settings even when you change the global preset or sliders for the rest of the queue.",
+    ),
+    "btn_load_override": format_tooltip(
+        "Load File Override into Settings Panel",
+        "Copies the selected file's pinned override settings into the right-hand Settings Panel so you can inspect or tweak them (click 'Pin Current Settings' afterwards to save changes back).",
+    ),
+    "btn_reset_override": format_tooltip(
+        "Reset File Override to Global",
+        "Clears the per-file settings override on the selected file(s) so they inherit the global right-hand Settings Panel again.",
+    ),
+    "btn_clear_page_ov": format_tooltip(
+        "Clear Per-Page Overrides",
+        "Removes all manual per-page classification overrides on the selected file(s) without opening the Inspector.",
+    ),
 }
 
 
@@ -271,30 +292,35 @@ MAIN_TOOLTIPS: dict[str, str] = {
 QUEUE_HEADER_TOOLTIPS: dict[int, str] = {
     0: format_tooltip(
         "Filename",
-        "Input PDF filename. Hover over any cell for the full file path, output path, and override count.",
-        tip="Double-click any row to open the PDF Inspector.",
+        "Input PDF filename. Hover over any cell for the full file path, output path, and override summary.",
+        tip="Double-click any row to open the PDF Inspector, or right-click for per-file override actions.",
     ),
     1: format_tooltip(
         "Page Count",
         "Total pages detected when the PDF was added (shows '—' if encrypted prior to password entry). Hover finished rows for the page classification breakdown.",
     ),
     2: format_tooltip(
+        "Per-File Profile / Override",
+        "Choose 'Global (Default)' to follow the right-hand Settings Panel, or assign a dedicated built-in/custom preset (or pinned Custom settings) to this specific PDF.",
+        tip="Use the File Override strip below the queue (or right-click rows) to pin custom settings or bulk-assign overrides.",
+    ),
+    3: format_tooltip(
         "Original File Size",
         "Size of the input PDF on disk before compression. Hover any cell to see the exact byte count.",
     ),
-    3: format_tooltip(
+    4: format_tooltip(
         "Compressed File Size",
         "Size of the resulting compressed PDF after completion. Hover for exact bytes, engine used, and compression duration.",
     ),
-    4: format_tooltip(
+    5: format_tooltip(
         "Size Savings",
         "Net byte reduction and percentage saved compared to the original file (highlighted green when smaller). Hover for exact ratio and details.",
     ),
-    5: format_tooltip(
+    6: format_tooltip(
         "Job Status",
         "Current state of the file (Queued, Analyzing, Compressing, Done, Done (Kept Orig), Skipped, Error, or Cancelled). Hover for full status message, Target-Size pass history, and warnings.",
     ),
-    6: format_tooltip(
+    7: format_tooltip(
         "Row Actions",
         "Quick actions for this PDF: Inspect/Compare, Open output PDF, Reveal in Windows Explorer, Retry compression, or Remove from queue.",
     ),
@@ -309,6 +335,11 @@ QUEUE_TOOLTIPS: dict[str, str] = {
     "summary_label": format_tooltip(
         "Queue Summary",
         "Aggregate totals across all queued files and total bytes saved across completed jobs in the current session.",
+    ),
+    "row_override_combo": format_tooltip(
+        "Per-File Settings Override",
+        "Select 'Global (Default)' to inherit the right-hand Settings Panel, or choose any preset to override settings for this PDF only.",
+        tip="Click 'Pin Current Settings' below the queue to pin custom tweaked settings onto this file.",
     ),
     "row_inspect": format_tooltip(
         "Inspect & Compare PDF",
@@ -1422,6 +1453,21 @@ INSPECTOR_TOOLTIPS: dict[str, str] = {
         "Detected Page Metrics",
         "Live diagnostic measurements for this page: effective raster DPI, color pixel share, halftone texture score, embedded image count, and OCR text status.",
     ),
+    "combo_edit_scope": format_tooltip(
+        "Settings Edit Scope",
+        "Controls whether adjustments made in this Live Settings drawer update Global Settings for the whole queue or save as a Per-File Override for only the currently inspected PDF.",
+    ),
+}
+
+EDIT_SCOPE_ITEM_TOOLTIPS: dict[str, str] = {
+    "global": format_tooltip(
+        "Global Settings (Whole Queue)",
+        "Changes sync two-way with the main window's Settings Panel and apply to all queued files using Global settings.",
+    ),
+    "file": format_tooltip(
+        "This File Only (Per-File Override)",
+        "Changes save exclusively onto this PDF's per-file override without modifying your global Settings Panel or other queued files.",
+    ),
 }
 
 ESTIMATE_MODE_ITEM_TOOLTIPS: dict[str, str] = {
@@ -1646,6 +1692,14 @@ def build_job_name_tooltip(job: JobItem) -> str:
         bullets.append(("Source folder root", job.relative_root))
     if job.page_count > 0:
         bullets.append(("Pages", str(job.page_count)))
+    if job.settings_override is not None:
+        lbl = job.override_label or "Custom"
+        bullets.append(
+            (
+                "File override",
+                f"{lbl} (engine={job.settings_override.engine.value}, Q={job.settings_override.images.quality})",
+            )
+        )
     if job.page_overrides:
         bullets.append(("Per-page overrides", f"{len(job.page_overrides)} page(s) customized"))
     if job.password:
@@ -1654,7 +1708,37 @@ def build_job_name_tooltip(job: JobItem) -> str:
         p.name,
         f"Status: {job.status.value}",
         bullets=bullets,
-        tip="Double-click this row to open the PDF Inspector.",
+        tip="Double-click to open PDF Inspector, or right-click to manage per-file overrides.",
+    )
+
+
+def build_job_override_tooltip(job: JobItem) -> str:
+    """Build a detailed hover tooltip for a queue row's per-file Override selector."""
+    if job.settings_override is None:
+        bullets: list[tuple[str, str]] = [("Profile", "Global (inherits right-hand Settings Panel)")]
+        if job.page_overrides:
+            bullets.append(("Per-page overrides", f"{len(job.page_overrides)} page(s) customized"))
+        return format_tooltip(
+            "Per-File Override: Global (Default)",
+            "This file will use whatever settings are active in the right-hand Settings Panel when you click Compress Queue.",
+            bullets=bullets,
+            tip="Select a preset here or click 'Pin Current Settings' below the queue to override this PDF independently.",
+        )
+
+    s = job.settings_override
+    lbl = job.override_label or "Custom"
+    bullets = [
+        ("Engine", s.engine.value),
+        ("Images", f"{s.images.color_dpi} DPI @ Q{s.images.quality} ({s.images.codec.value})" if s.images.enable_downsample else f"No downsample ({s.images.codec.value})"),
+        ("Target size", f"<= {s.target_size.target_mb:.2f} MB" if s.target_size.enabled else "Off"),
+    ]
+    if job.page_overrides:
+        bullets.append(("Per-page overrides", f"{len(job.page_overrides)} page(s) customized"))
+    return format_tooltip(
+        f"Per-File Override: {lbl}",
+        "This PDF has its own pinned settings override and will ignore global Settings Panel changes.",
+        bullets=bullets,
+        tip="Select 'Global (Default)' or click 'Reset to Global' to remove this file override.",
     )
 
 

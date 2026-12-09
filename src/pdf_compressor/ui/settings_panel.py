@@ -176,6 +176,7 @@ class SettingsPanel(QWidget):
 
     settings_changed = Signal()
     tools_changed = Signal()
+    presets_changed = Signal()
 
     def __init__(self, preset_store: PresetStore, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -1309,6 +1310,7 @@ class SettingsPanel(QWidget):
         self.combo_preset.setCurrentIndex(sel_idx)
         _make_combo_compact(self.combo_preset)
         self.combo_preset.blockSignals(False)
+        self.presets_changed.emit()
         self._on_preset_selected(sel_idx)
 
     def presets(self) -> list[Preset]:

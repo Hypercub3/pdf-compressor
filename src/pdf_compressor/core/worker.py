@@ -396,7 +396,11 @@ class BatchRunner:
             if on_status:
                 on_status(job.id, JobStatus.COMPRESSING, "Starting...")
 
-            job_settings = base_settings.clone()
+            job_settings = (
+                job.settings_override.clone()
+                if job.settings_override is not None
+                else base_settings.clone()
+            )
             if job.page_overrides:
                 job_settings.page_overrides.update(job.page_overrides)
 

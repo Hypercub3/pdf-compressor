@@ -237,7 +237,62 @@ class MainWindow(QMainWindow):
         self.queue_widget.retry_requested.connect(self._retry_job)
         self.queue_widget.remove_requested.connect(self._remove_job)
         self.queue_widget.selection_changed.connect(self._on_queue_selection_changed)
+        self.queue_widget.override_preset_changed.connect(self._on_row_override_preset_changed)
+        self.queue_widget.assign_preset_requested.connect(self._on_bulk_assign_preset)
+        self.queue_widget.pin_override_requested.connect(self._pin_settings_to_jobs)
+        self.queue_widget.load_override_requested.connect(self._load_job_override_into_panel)
+        self.queue_widget.reset_override_requested.connect(self._reset_jobs_to_global)
+        self.queue_widget.clear_page_overrides_requested.connect(self._clear_jobs_page_overrides)
         left_lay.addWidget(self.queue_widget, stretch=5)
+
+        # Selected-File Override strip
+        ov_bar = QHBoxLayout()
+        ov_bar.setSpacing(6)
+        self.lbl_selected_override = QLabel("File Override: Select a file in the queue")
+        self.lbl_selected_override.setObjectName("MutedLabel")
+        set_tooltip(self.lbl_selected_override, MAIN_TOOLTIPS["lbl_selected_override"])
+        ov_bar.addWidget(self.lbl_selected_override, stretch=1)
+
+        self.btn_pin_override = QPushButton("Pin Current Settings")
+        self.btn_pin_override.setObjectName("ActionBtn")
+        self.btn_pin_override.setFixedHeight(26)
+        self.btn_pin_override.setEnabled(False)
+        set_tooltip(self.btn_pin_override, MAIN_TOOLTIPS["btn_pin_override"])
+        self.btn_pin_override.clicked.connect(
+            lambda: self._pin_settings_to_jobs(self.queue_widget.selected_job_ids())
+        )
+        ov_bar.addWidget(self.btn_pin_override)
+
+        self.btn_load_override = QPushButton("Load into Panel")
+        self.btn_load_override.setObjectName("ActionBtn")
+        self.btn_load_override.setFixedHeight(26)
+        self.btn_load_override.setEnabled(False)
+        set_tooltip(self.btn_load_override, MAIN_TOOLTIPS["btn_load_override"])
+        self.btn_load_override.clicked.connect(
+            lambda: self._load_job_override_into_panel(self.queue_widget.selected_job_id())
+        )
+        ov_bar.addWidget(self.btn_load_override)
+
+        self.btn_reset_override = QPushButton("Reset to Global")
+        self.btn_reset_override.setObjectName("ActionBtn")
+        self.btn_reset_override.setFixedHeight(26)
+        self.btn_reset_override.setEnabled(False)
+        set_tooltip(self.btn_reset_override, MAIN_TOOLTIPS["btn_reset_override"])
+        self.btn_reset_override.clicked.connect(
+            lambda: self._reset_jobs_to_global(self.queue_widget.selected_job_ids())
+        )
+        ov_bar.addWidget(self.btn_reset_override)
+
+        self.btn_clear_page_ov = QPushButton("Clear Page Overrides")
+        self.btn_clear_page_ov.setObjectName("ActionBtn")
+        self.btn_clear_page_ov.setFixedHeight(26)
+        self.btn_clear_page_ov.setEnabled(False)
+        set_tooltip(self.btn_clear_page_ov, MAIN_TOOLTIPS["btn_clear_page_ov"])
+        self.btn_clear_page_ov.clicked.connect(
+            lambda: self._clear_jobs_page_overrides(self.queue_widget.selected_job_ids())
+        )
+        ov_bar.addWidget(self.btn_clear_page_ov)
+        left_lay.addLayout(ov_bar)
 
         # Overall batch progress bar
         prog_row = QHBoxLayout()
@@ -264,8 +319,10 @@ class MainWindow(QMainWindow):
         self.settings_panel.setMinimumWidth(430)
         self.settings_panel.setMaximumWidth(560)
         self.settings_panel.settings_changed.connect(self._on_settings_panel_changed)
+        self.settings_panel.presets_changed.connect(self._on_presets_changed)
         self.settings_panel.tools_changed.connect(self._refresh_tool_banner)
         self.settings_panel.tools_changed.connect(self._on_settings_panel_changed)
+        self.queue_widget.set_presets(self.settings_panel.presets())
 
         splitter.addWidget(left_pane)
         splitter.addWidget(self.settings_panel)
@@ -425,6 +482,7 @@ class MainWindow(QMainWindow):
         set_tooltip(self.btn_pause, MAIN_TOOLTIPS["pause_batch"])
         self.btn_cancel.setEnabled(running)
         self.spin_workers.setEnabled(not running)
+        self._refresh_selected_override_bar()
         if self._inspector_dialog is not None:
             self._inspector_dialog.set_compress_busy(running)
 
@@ -513,6 +571,7 @@ class MainWindow(QMainWindow):
 
     def _on_queue_selection_changed(self, job_id: str) -> None:
         self.btn_inspect_sel.setEnabled(bool(job_id))
+        self._refresh_selected_override_bar()
         if (
             job_id
             and self._inspector_dialog is not None
@@ -522,6 +581,140 @@ class MainWindow(QMainWindow):
             job = self.queue_widget.get_job(job_id)
             if job is not None:
                 self._inspector_dialog.switch_job(job)
+
+    def _on_presets_changed(self) -> None:
+        presets = self.settings_panel.presets()
+        self.queue_widget.set_presets(presets)
+        if self._inspector_dialog is not None and self._inspector_dialog.isVisible():
+            self._inspector_dialog.live_drawer.set_presets(presets)
+
+    def _refresh_selected_override_bar(self) -> None:
+        ids = self.queue_widget.selected_job_ids()
+        jobs = [self.queue_widget.get_job(i) for i in ids]
+        jobs = [j for j in jobs if j is not None]
+        if not jobs:
+            self.lbl_selected_override.setText("File Override: Select a file in the queue")
+            self.btn_pin_override.setEnabled(False)
+            self.btn_load_override.setEnabled(False)
+            self.btn_reset_override.setEnabled(False)
+            self.btn_clear_page_ov.setEnabled(False)
+            return
+
+        has_any_file_ov = any(j.settings_override is not None for j in jobs)
+        has_any_page_ov = any(bool(j.page_overrides) for j in jobs)
+        self.btn_pin_override.setEnabled(not self.runner.is_running)
+        self.btn_load_override.setEnabled(len(jobs) == 1 and jobs[0].settings_override is not None)
+        self.btn_reset_override.setEnabled(has_any_file_ov and not self.runner.is_running)
+        self.btn_clear_page_ov.setEnabled(has_any_page_ov and not self.runner.is_running)
+
+        if len(jobs) == 1:
+            j = jobs[0]
+            ov_name = j.override_label or "Custom" if j.settings_override is not None else "Global"
+            pg_txt = f" • {len(j.page_overrides)} page override(s)" if j.page_overrides else ""
+            self.lbl_selected_override.setText(f"Selected: {ov_name}{pg_txt}")
+        else:
+            ov_cnt = sum(1 for j in jobs if j.settings_override is not None)
+            pg_cnt = sum(len(j.page_overrides) for j in jobs)
+            extra = f" • {ov_cnt} file override(s)" if ov_cnt else " • all Global"
+            if pg_cnt:
+                extra += f" • {pg_cnt} page override(s)"
+            self.lbl_selected_override.setText(f"{len(jobs)} files selected{extra}")
+
+    def _on_row_override_preset_changed(self, job_id: str, preset_id: str) -> None:
+        self._on_bulk_assign_preset([job_id], preset_id)
+
+    def _on_bulk_assign_preset(self, job_ids: list[str], preset_id: str) -> None:
+        if not job_ids:
+            return
+        preset_obj = None
+        if preset_id != "__global__":
+            for p in self.settings_panel.presets():
+                if p.id == preset_id:
+                    preset_obj = p
+                    break
+        updated = 0
+        for jid in job_ids:
+            job = self.queue_widget.get_job(jid)
+            if job is None:
+                continue
+            if preset_id == "__global__" or preset_obj is None:
+                job.settings_override = None
+                job.override_label = ""
+            else:
+                job.settings_override = preset_obj.settings.clone()
+                job.override_label = preset_obj.name
+            self.queue_widget.update_job(job)
+            if self._inspector_dialog is not None and self._inspector_dialog.isVisible():
+                self._inspector_dialog.sync_job_override_from_main(job)
+            updated += 1
+        if updated:
+            lbl = preset_obj.name if preset_obj is not None else "Global (Default)"
+            self._append_log(f"Assigned profile override '{lbl}' to {updated} file(s).")
+        self._refresh_selected_override_bar()
+
+    def _pin_settings_to_jobs(self, job_ids: list[str]) -> None:
+        if not job_ids:
+            return
+        snap = self.settings_panel.collect_settings()
+        cur_preset = self.settings_panel.current_preset()
+        label = "Custom"
+        if cur_preset is not None and cur_preset.settings.to_dict() == snap.to_dict():
+            label = cur_preset.name
+        updated = 0
+        for jid in job_ids:
+            job = self.queue_widget.get_job(jid)
+            if job is None:
+                continue
+            job.settings_override = snap.clone()
+            job.override_label = label
+            self.queue_widget.update_job(job)
+            if self._inspector_dialog is not None and self._inspector_dialog.isVisible():
+                self._inspector_dialog.sync_job_override_from_main(job)
+            updated += 1
+        if updated:
+            self._append_log(
+                f"Pinned settings override ({label}, engine={snap.engine.value}, Q={snap.images.quality}) "
+                f"to {updated} file(s)."
+            )
+        self._refresh_selected_override_bar()
+
+    def _load_job_override_into_panel(self, job_id: str) -> None:
+        job = self.queue_widget.get_job(job_id)
+        if job is None or job.settings_override is None:
+            return
+        self.settings_panel.apply_external_settings(job.settings_override)
+        self._append_log(
+            f"Loaded file override ({job.override_label or 'Custom'}) from {Path(job.input_path).name} into Settings Panel."
+        )
+
+    def _reset_jobs_to_global(self, job_ids: list[str]) -> None:
+        self._on_bulk_assign_preset(job_ids, "__global__")
+
+    def _clear_jobs_page_overrides(self, job_ids: list[str]) -> None:
+        cleared = 0
+        for jid in job_ids:
+            job = self.queue_widget.get_job(jid)
+            if job is None or not job.page_overrides:
+                continue
+            job.page_overrides = {}
+            self.queue_widget.update_job(job)
+            if self._inspector_dialog is not None and self._inspector_dialog.isVisible():
+                self._inspector_dialog.sync_job_override_from_main(job)
+            cleared += 1
+        if cleared:
+            self._append_log(f"Cleared per-page overrides on {cleared} file(s).")
+        self._refresh_selected_override_bar()
+
+    def _on_inspector_file_override_updated(
+        self, job_id: str, settings_override, override_label: str
+    ) -> None:
+        job = self.queue_widget.get_job(job_id)
+        if job is None:
+            return
+        job.settings_override = settings_override.clone() if settings_override is not None else None
+        job.override_label = override_label
+        self.queue_widget.update_job(job)
+        self._refresh_selected_override_bar()
 
     def _sync_inspector_jobs(self) -> None:
         if self._inspector_dialog is not None:
@@ -634,6 +827,7 @@ class MainWindow(QMainWindow):
         dlg.setWindowFlag(Qt.WindowType.Window, True)
         dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         dlg.overrides_updated.connect(self._on_overrides_updated)
+        dlg.file_override_updated.connect(self._on_inspector_file_override_updated)
         dlg.settings_edited.connect(self._on_inspector_settings_edited)
         dlg.preset_selected.connect(self._on_inspector_preset_selected)
         dlg.open_pdf_requested.connect(self._on_inspector_open_pdf)
@@ -648,6 +842,7 @@ class MainWindow(QMainWindow):
         if job:
             job.page_overrides = dict(overrides)
             self.queue_widget.update_job(job)
+            self._refresh_selected_override_bar()
             self._append_log(
                 f"Updated per-page overrides for {Path(job.input_path).name}: {len(overrides)} override(s)."
             )

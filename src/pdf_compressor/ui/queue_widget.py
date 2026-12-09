@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QComboBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QMenu,
     QProgressBar,
     QPushButton,
     QTableWidget,
@@ -19,7 +21,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from pdf_compressor.core.models import JobItem, JobStatus, format_bytes
+from pdf_compressor.core.models import JobItem, JobStatus, Preset, build_builtin_presets, format_bytes
+from pdf_compressor.ui.settings_panel import _make_combo_compact
 from pdf_compressor.ui.tooltips import (
     QUEUE_HEADER_TOOLTIPS,
     QUEUE_TOOLTIPS,
@@ -27,9 +30,12 @@ from pdf_compressor.ui.tooltips import (
     build_job_comp_tooltip,
     build_job_name_tooltip,
     build_job_orig_tooltip,
+    build_job_override_tooltip,
     build_job_pages_tooltip,
     build_job_savings_tooltip,
     build_job_status_tooltip,
+    build_preset_tooltip,
+    format_tooltip,
     set_tooltip,
 )
 
@@ -53,21 +59,29 @@ class QueueWidget(QWidget):
     reveal_requested = Signal(str)  # job_id
     retry_requested = Signal(str)  # job_id
     remove_requested = Signal(str)  # job_id
-    selection_changed = Signal(str)  # selected job_id or ""
+    selection_changed = Signal(str)  # primary selected job_id or ""
+    override_preset_changed = Signal(str, str)  # (job_id, preset_id | "__global__")
+    pin_override_requested = Signal(list)  # list[job_id]
+    load_override_requested = Signal(str)  # job_id
+    reset_override_requested = Signal(list)  # list[job_id]
+    clear_page_overrides_requested = Signal(list)  # list[job_id]
+    assign_preset_requested = Signal(list, str)  # (list[job_id], preset_id | "__global__")
 
     COL_NAME = 0
     COL_PAGES = 1
-    COL_ORIG = 2
-    COL_COMP = 3
-    COL_SAVINGS = 4
-    COL_STATUS = 5
-    COL_ACTIONS = 6
+    COL_OVERRIDE = 2
+    COL_ORIG = 3
+    COL_COMP = 4
+    COL_SAVINGS = 5
+    COL_STATUS = 6
+    COL_ACTIONS = 7
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setAcceptDrops(True)
         self._jobs: list[JobItem] = []
         self._row_by_id: dict[str, int] = {}
+        self._presets: list[Preset] = build_builtin_presets()
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -86,12 +100,12 @@ class QueueWidget(QWidget):
         layout.addWidget(self.drop_hint)
 
         # Queue table
-        self.table = QTableWidget(0, 7, self)
+        self.table = QTableWidget(0, 8, self)
         self.table.setToolTipDuration(TOOLTIP_PERSIST_MS)
         self.table.viewport().setToolTipDuration(TOOLTIP_PERSIST_MS)
         self.table.horizontalHeader().setToolTipDuration(TOOLTIP_PERSIST_MS)
         self.table.setHorizontalHeaderLabels(
-            ["Filename", "Pages", "Original", "Compressed", "Savings", "Status", "Actions"]
+            ["Filename", "Pages", "Override", "Original", "Compressed", "Savings", "Status", "Actions"]
         )
         for col, tip in QUEUE_HEADER_TOOLTIPS.items():
             hdr_item = self.table.horizontalHeaderItem(col)
@@ -99,20 +113,24 @@ class QueueWidget(QWidget):
                 hdr_item.setToolTip(tip)
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._on_context_menu)
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(40)
 
         hdr = self.table.horizontalHeader()
         hdr.setSectionResizeMode(self.COL_NAME, QHeaderView.ResizeMode.Stretch)
         hdr.setSectionResizeMode(self.COL_PAGES, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(self.COL_OVERRIDE, QHeaderView.ResizeMode.Interactive)
         hdr.setSectionResizeMode(self.COL_ORIG, QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(self.COL_COMP, QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(self.COL_SAVINGS, QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(self.COL_STATUS, QHeaderView.ResizeMode.Interactive)
         hdr.setSectionResizeMode(self.COL_ACTIONS, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.setColumnWidth(self.COL_STATUS, 155)
+        self.table.setColumnWidth(self.COL_OVERRIDE, 148)
+        self.table.setColumnWidth(self.COL_STATUS, 130)
 
         self.table.itemSelectionChanged.connect(self._on_selection_changed)
         self.table.cellDoubleClicked.connect(self._on_double_click)
@@ -157,14 +175,19 @@ class QueueWidget(QWidget):
             return self._jobs[row]
         return None
 
+    def set_presets(self, presets: list[Preset]) -> None:
+        """Update preset options shown in every row's inline Override dropdown."""
+        self._presets = list(presets)
+        for row, job in enumerate(self._jobs):
+            self._set_override_widget(row, job)
+
+    def selected_job_ids(self) -> list[str]:
+        rows = sorted(idx.row() for idx in self.table.selectionModel().selectedRows())
+        return [self._jobs[r].id for r in rows if 0 <= r < len(self._jobs)]
+
     def selected_job_id(self) -> str:
-        rows = self.table.selectionModel().selectedRows()
-        if not rows:
-            return ""
-        r = rows[0].row()
-        if 0 <= r < len(self._jobs):
-            return self._jobs[r].id
-        return ""
+        ids = self.selected_job_ids()
+        return ids[0] if ids else ""
 
     def add_job(self, job: JobItem) -> None:
         row = self.table.rowCount()
@@ -222,10 +245,14 @@ class QueueWidget(QWidget):
         self.table.setItem(row, self.COL_NAME, name_item)
 
         pages_txt = str(job.page_count) if job.page_count > 0 else "—"
+        if job.page_overrides:
+            pages_txt = f"{pages_txt} ({len(job.page_overrides)}ov)"
         pages_item = QTableWidgetItem(pages_txt)
         pages_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         pages_item.setToolTip(build_job_pages_tooltip(job))
         self.table.setItem(row, self.COL_PAGES, pages_item)
+
+        self._set_override_widget(row, job)
 
         orig_item = QTableWidgetItem(format_bytes(job.original_size) if job.original_size > 0 else "—")
         orig_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -285,6 +312,119 @@ class QueueWidget(QWidget):
         # Actions widget
         self._set_action_buttons(row, job)
 
+    def _set_override_widget(self, row: int, job: JobItem) -> None:
+        ov_tip = build_job_override_tooltip(job)
+        backing_item = QTableWidgetItem("")
+        backing_item.setToolTip(ov_tip)
+        self.table.setItem(row, self.COL_OVERRIDE, backing_item)
+
+        combo = QComboBox()
+        combo.setFixedHeight(26)
+        combo.addItem("Global (Default)", "__global__")
+        combo.setItemData(
+            0,
+            format_tooltip(
+                "Global (Default)",
+                "Inherit whatever settings are currently active in the right-hand Settings Panel.",
+            ),
+            Qt.ItemDataRole.ToolTipRole,
+        )
+
+        selected_idx = 0
+        has_custom_pinned = False
+        if job.settings_override is not None:
+            matched_preset_id = (
+                job.settings_override.preset_id
+                if job.override_label and job.override_label != "Custom"
+                else ""
+            )
+            if not matched_preset_id or not any(p.id == matched_preset_id for p in self._presets):
+                has_custom_pinned = True
+                lbl = f"Custom ({job.override_label})" if (job.override_label and job.override_label != "Custom") else "Custom (Pinned)"
+                combo.addItem(lbl, "__custom__")
+                combo.setItemData(1, ov_tip, Qt.ItemDataRole.ToolTipRole)
+                selected_idx = 1
+
+        for p in self._presets:
+            idx = combo.count()
+            label = p.name if p.builtin else f"{p.name} (Custom)"
+            combo.addItem(label, p.id)
+            combo.setItemData(idx, build_preset_tooltip(p), Qt.ItemDataRole.ToolTipRole)
+            if (
+                not has_custom_pinned
+                and job.settings_override is not None
+                and job.settings_override.preset_id == p.id
+            ):
+                selected_idx = idx
+
+        _make_combo_compact(combo, min_chars=8)
+        combo.setCurrentIndex(selected_idx)
+        set_tooltip(combo, ov_tip)
+        combo.setEnabled(job.status not in (JobStatus.COMPRESSING, JobStatus.ANALYZING))
+
+        jid = job.id
+        combo.currentIndexChanged.connect(
+            lambda _idx, i=jid, cb=combo: self._on_row_override_changed(i, cb)
+        )
+
+        wrap = QWidget()
+        wrap.setStyleSheet("background: transparent;")
+        set_tooltip(wrap, ov_tip)
+        wl = QHBoxLayout(wrap)
+        wl.setContentsMargins(4, 4, 4, 4)
+        wl.addWidget(combo)
+        self.table.setCellWidget(row, self.COL_OVERRIDE, wrap)
+
+    def _on_row_override_changed(self, job_id: str, combo: QComboBox) -> None:
+        data = str(combo.currentData() or "__global__")
+        if data == "__custom__":
+            return
+        self.override_preset_changed.emit(job_id, data)
+
+    def _on_context_menu(self, pos: QPoint) -> None:
+        idx = self.table.indexAt(pos)
+        if idx.isValid() and not self.table.selectionModel().isRowSelected(idx.row()):
+            self.table.selectRow(idx.row())
+        ids = self.selected_job_ids()
+        if not ids:
+            return
+        jobs = [self.get_job(i) for i in ids]
+        jobs = [j for j in jobs if j is not None]
+        if not jobs:
+            return
+
+        menu = QMenu(self)
+        if len(jobs) == 1:
+            act_inspect = menu.addAction("Inspect / Compare...")
+            act_inspect.triggered.connect(lambda: self.inspect_requested.emit(jobs[0].id))
+            menu.addSeparator()
+
+        sub = menu.addMenu("Assign Profile Override")
+        act_global = sub.addAction("Global (Default)")
+        act_global.triggered.connect(lambda: self.assign_preset_requested.emit(ids, "__global__"))
+        sub.addSeparator()
+        for p in self._presets:
+            label = p.name if p.builtin else f"{p.name} (Custom)"
+            act = sub.addAction(label)
+            act.triggered.connect(lambda _=False, pid=p.id: self.assign_preset_requested.emit(ids, pid))
+
+        act_pin = menu.addAction("Pin Current Settings to Selected File(s)")
+        act_pin.triggered.connect(lambda: self.pin_override_requested.emit(ids))
+
+        if len(jobs) == 1 and jobs[0].settings_override is not None:
+            act_load = menu.addAction("Load File Override into Settings Panel")
+            act_load.triggered.connect(lambda: self.load_override_requested.emit(jobs[0].id))
+
+        if any(j.settings_override is not None for j in jobs):
+            act_reset = menu.addAction("Reset Selected File Override(s) to Global")
+            act_reset.triggered.connect(lambda: self.reset_override_requested.emit(ids))
+
+        if any(j.page_overrides for j in jobs):
+            act_clear_pg = menu.addAction("Clear Per-Page Overrides")
+            act_clear_pg.triggered.connect(lambda: self.clear_page_overrides_requested.emit(ids))
+
+        menu.exec(self.table.viewport().mapToGlobal(pos))
+
     def _set_action_buttons(self, row: int, job: JobItem) -> None:
         container = QWidget()
         container.setStyleSheet("background: transparent;")
@@ -340,6 +480,14 @@ class QueueWidget(QWidget):
         total = len(self._jobs)
         done_jobs = [j for j in self._jobs if j.status == JobStatus.DONE and j.compressed_size > 0]
         orig_sum = sum(j.original_size for j in self._jobs)
+        ov_files = sum(1 for j in self._jobs if j.settings_override is not None)
+        ov_pages = sum(len(j.page_overrides) for j in self._jobs)
+        ov_parts: list[str] = []
+        if ov_files:
+            ov_parts.append(f"{ov_files} file override(s)")
+        if ov_pages:
+            ov_parts.append(f"{ov_pages} page override(s)")
+        ov_suffix = f"  •  {', '.join(ov_parts)}" if ov_parts else ""
         if done_jobs:
             d_orig = sum(j.original_size for j in done_jobs)
             d_comp = sum(j.compressed_size for j in done_jobs)
@@ -348,10 +496,10 @@ class QueueWidget(QWidget):
             self.summary_label.setText(
                 f"{total} file(s) ({format_bytes(orig_sum)})  •  "
                 f"{len(done_jobs)} completed: {format_bytes(d_orig)} -> {format_bytes(d_comp)} "
-                f"(saved {format_bytes(saved)} / {pct:.1f}%)"
+                f"(saved {format_bytes(saved)} / {pct:.1f}%){ov_suffix}"
             )
         else:
-            self.summary_label.setText(f"{total} file(s) queued ({format_bytes(orig_sum)})")
+            self.summary_label.setText(f"{total} file(s) queued ({format_bytes(orig_sum)}){ov_suffix}")
 
     def _on_selection_changed(self) -> None:
         self.selection_changed.emit(self.selected_job_id())

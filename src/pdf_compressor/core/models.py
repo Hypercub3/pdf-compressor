@@ -598,6 +598,8 @@ class JobItem:
     status_detail: str = ""
     password: str = ""
     page_overrides: dict[int, PageOverride] = field(default_factory=dict)
+    settings_override: CompressionSettings | None = None
+    override_label: str = ""
     result: CompressionResult | None = None
     before_breakdown: SizeBreakdown | None = None
     after_breakdown: SizeBreakdown | None = None

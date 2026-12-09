@@ -1483,3 +1483,65 @@ def test_phase5_struct_tree_hidden_ocg_vector_precision_and_legacy_json(tmp_path
     assert loaded.structure.optimize_ocr_fonts is True
 
 
+def test_batch_runner_respects_per_file_settings_override(tmp_path: Path) -> None:
+    from pdf_compressor.core.models import JobItem, OutputMode
+    from pdf_compressor.core.worker import BatchRunner
+
+    img = _make_color_photo_image(1400, 1800)
+    pdf_global = tmp_path / "use_global.pdf"
+    pdf_override = tmp_path / "use_override.pdf"
+    for p in (pdf_global, pdf_override):
+        doc = fitz.open()
+        _insert_scanned_page_with_ocr(doc, img, ocr_text="Per-File Override Test")
+        doc.save(str(p), deflate=False)
+        doc.close()
+
+    base_settings = get_builtin_preset("web").settings
+    base_settings.engine = EngineKind.PYTHON
+
+    lossless_override = get_builtin_preset("lossless").settings
+    lossless_override.engine = EngineKind.PYTHON
+
+    job_a = JobItem(input_path=str(pdf_global), original_size=pdf_global.stat().st_size, page_count=1)
+    job_b = JobItem(
+        input_path=str(pdf_override),
+        original_size=pdf_override.stat().st_size,
+        page_count=1,
+        settings_override=lossless_override,
+        override_label="Lossless Optimize",
+    )
+
+    out_dir = tmp_path / "out"
+    out_cfg = OutputSettings(
+        mode=OutputMode.CUSTOM_DIR,
+        output_dir=str(out_dir),
+        keep_original_if_larger=False,
+    )
+
+    results: dict[str, object] = {}
+    done_ev = threading.Event()
+    runner = BatchRunner(max_workers=2)
+    runner.run_batch(
+        jobs=[job_a, job_b],
+        settings=base_settings,
+        output_settings=out_cfg,
+        tool_paths=ToolPaths(),
+        max_workers=2,
+        on_finished=lambda jid, res: results.__setitem__(jid, res),
+        on_batch_done=done_ev.set,
+    )
+    assert done_ev.wait(timeout=30.0)
+    res_a = results[job_a.id]
+    res_b = results[job_b.id]
+    assert res_a.status == JobStatus.DONE
+    assert res_b.status == JobStatus.DONE
+
+    # job_a used global web settings (100 DPI downsample), job_b used lossless override (full 1400px width)
+    with pikepdf.open(res_a.output_path) as pa, pikepdf.open(res_b.output_path) as pb:
+        im_a = next(iter(pa.pages[0].obj["/Resources"]["/XObject"].values()))
+        im_b = next(iter(pb.pages[0].obj["/Resources"]["/XObject"].values()))
+        assert int(im_a.stream_dict["/Width"]) < 1000
+        assert int(im_b.stream_dict["/Width"]) == 1400
+
+
+

@@ -89,6 +89,7 @@ from pdf_compressor.ui.tooltips import (
     BREAKDOWN_HEADER_TOOLTIPS,
     COLOR_CONV_ITEM_TOOLTIPS,
     DIFF_GAIN_ITEM_TOOLTIPS,
+    EDIT_SCOPE_ITEM_TOOLTIPS,
     ENGINE_ITEM_TOOLTIPS,
     ESTIMATE_MODE_ITEM_TOOLTIPS,
     IMAGE_CODEC_ITEM_TOOLTIPS,
@@ -925,10 +926,11 @@ def _render_fitz_page_to_pixmap(doc: fitz.Document, page_index: int, dpi: int = 
 
 
 class _LiveTuningDrawer(QWidget):
-    """Collapsible compact compression settings sidebar inside the Inspector (two-way synced with MainWindow)."""
+    """Collapsible compact compression settings sidebar inside the Inspector (supports Global or This-File-Only scope)."""
 
     settings_edited = Signal(object)  # CompressionSettings
     preset_selected = Signal(str)  # preset_id
+    edit_scope_changed = Signal(str)  # "global" | "file"
 
     def __init__(self, presets: list[Preset], parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -954,6 +956,12 @@ class _LiveTuningDrawer(QWidget):
         ft.setContentsMargins(8, 8, 8, 8)
         _configure_form(ft)
 
+        self.combo_edit_scope = QComboBox()
+        self.combo_edit_scope.addItem("Global Settings", "global")
+        self.combo_edit_scope.addItem("This File Only (Override)", "file")
+        set_combo_item_tooltips(self.combo_edit_scope, EDIT_SCOPE_ITEM_TOOLTIPS)
+        _make_combo_compact(self.combo_edit_scope, min_chars=8)
+
         self.combo_preset = QComboBox()
         set_tooltip(self.combo_preset, SETTINGS_TOOLTIPS["combo_preset"])
         self.combo_engine = QComboBox()
@@ -964,8 +972,10 @@ class _LiveTuningDrawer(QWidget):
         set_combo_item_tooltips(self.combo_engine, ENGINE_ITEM_TOOLTIPS)
         _make_combo_compact(self.combo_engine, min_chars=8)
 
+        ft.addRow("Edit Scope:", self.combo_edit_scope)
         ft.addRow("Preset:", self.combo_preset)
         ft.addRow("Engine:", self.combo_engine)
+        set_row_tooltip(ft, self.combo_edit_scope, INSPECTOR_TOOLTIPS["combo_edit_scope"])
         set_row_tooltip(ft, self.combo_preset, SETTINGS_TOOLTIPS["combo_preset"])
         set_row_tooltip(ft, self.combo_engine, SETTINGS_TOOLTIPS["engine"])
         lay.addWidget(g_top)
@@ -1150,7 +1160,18 @@ class _LiveTuningDrawer(QWidget):
         finally:
             self._loading = False
 
+    def set_edit_scope(self, scope: str) -> None:
+        self._loading = True
+        try:
+            self._set_combo(self.combo_edit_scope, "file" if scope == "file" else "global")
+        finally:
+            self._loading = False
+
+    def edit_scope(self) -> str:
+        return str(self.combo_edit_scope.currentData() or "global")
+
     def _connect_signals(self) -> None:
+        self.combo_edit_scope.currentIndexChanged.connect(self._on_scope_changed)
         self.combo_preset.currentIndexChanged.connect(self._on_preset_changed)
         for combo in (
             self.combo_engine,
@@ -1264,6 +1285,11 @@ class _LiveTuningDrawer(QWidget):
         self._base_settings = s.clone()
         return s
 
+    def _on_scope_changed(self) -> None:
+        if self._loading:
+            return
+        self.edit_scope_changed.emit(self.edit_scope())
+
     def _on_preset_changed(self) -> None:
         if self._loading:
             return
@@ -1288,6 +1314,7 @@ class InspectorDialog(QDialog):
     """Before/After Size Breakdown & Interactive Visual Diff Inspector with Live Tuning, PDF Switcher, and Per-Page Overrides."""
 
     overrides_updated = Signal(str, dict)  # (job_id, page_overrides)
+    file_override_updated = Signal(str, object, str)  # (job_id, CompressionSettings | None, override_label)
     settings_edited = Signal(object)  # CompressionSettings
     preset_selected = Signal(str)  # preset_id
     active_job_changed = Signal(str)  # job_id
@@ -1309,7 +1336,12 @@ class InspectorDialog(QDialog):
         self._jobs: list[JobItem] = list(jobs) if jobs else [job]
         if not any(j.id == job.id for j in self._jobs):
             self._jobs.insert(0, job)
-        self.settings = settings.clone()
+        self._global_settings = settings.clone()
+        self.settings = (
+            job.settings_override.clone()
+            if job.settings_override is not None
+            else settings.clone()
+        )
         self.tool_paths = tool_paths
         self.overrides: dict[int, PageOverride] = dict(job.page_overrides)
         self._classifications: dict[int, PageClassification] = {}
@@ -1370,9 +1402,11 @@ class InspectorDialog(QDialog):
         self._main_splitter.addWidget(self.tabs)
 
         self.live_drawer = _LiveTuningDrawer(presets or build_builtin_presets())
+        self.live_drawer.set_edit_scope("file" if job.settings_override is not None else "global")
         self.live_drawer.load_settings(self.settings)
         self.live_drawer.settings_edited.connect(self._on_drawer_settings_edited)
-        self.live_drawer.preset_selected.connect(self.preset_selected.emit)
+        self.live_drawer.preset_selected.connect(self._on_drawer_preset_selected)
+        self.live_drawer.edit_scope_changed.connect(self._on_drawer_scope_changed)
         self.live_drawer.setVisible(False)
         self._main_splitter.addWidget(self.live_drawer)
         self._main_splitter.setStretchFactor(0, 4)
@@ -1740,6 +1774,13 @@ class InspectorDialog(QDialog):
         if not any(j.id == job.id for j in self._jobs):
             self._jobs.append(job)
         self.overrides = dict(job.page_overrides)
+        self.settings = (
+            job.settings_override.clone()
+            if job.settings_override is not None
+            else self._global_settings.clone()
+        )
+        self.live_drawer.set_edit_scope("file" if job.settings_override is not None else "global")
+        self.live_drawer.load_settings(self.settings)
         self._classifications = {}
         self._populate_initial_classifications(job)
         self._before_bd = None
@@ -1814,15 +1855,38 @@ class InspectorDialog(QDialog):
         presets: list[Preset] | None = None,
         tool_paths: ToolPaths | None = None,
     ) -> None:
-        """Receive live settings updates from MainWindow's SettingsPanel."""
-        prev_halftone = self.settings.mono.halftone_protection
-        self.settings = settings.clone()
+        """Receive live global settings updates from MainWindow's SettingsPanel."""
+        self._global_settings = settings.clone()
         if tool_paths is not None:
             self.tool_paths = tool_paths
         if presets is not None:
             self.live_drawer.set_presets(presets)
+        if self.job.settings_override is not None or self.live_drawer.edit_scope() == "file":
+            return
+        prev_halftone = self.settings.mono.halftone_protection
+        self.settings = settings.clone()
         self.live_drawer.load_settings(self.settings)
-        self._on_settings_mutated(halftone_changed=(abs(prev_halftone - self.settings.mono.halftone_protection) > 1e-6))
+        self._on_settings_mutated(
+            halftone_changed=(abs(prev_halftone - self.settings.mono.halftone_protection) > 1e-6)
+        )
+
+    def sync_job_override_from_main(self, job: JobItem) -> None:
+        """Sync when the inspected job's per-file override or page overrides changed on the main screen."""
+        if job.id != self.job.id:
+            return
+        self.job = job
+        self.overrides = dict(job.page_overrides)
+        prev_halftone = self.settings.mono.halftone_protection
+        if job.settings_override is not None:
+            self.settings = job.settings_override.clone()
+            self.live_drawer.set_edit_scope("file")
+        else:
+            self.settings = self._global_settings.clone()
+            self.live_drawer.set_edit_scope("global")
+        self.live_drawer.load_settings(self.settings)
+        self._on_settings_mutated(
+            halftone_changed=(abs(prev_halftone - self.settings.mono.halftone_protection) > 1e-6)
+        )
 
     def set_compress_busy(self, busy: bool) -> None:
         self.btn_compress_now.setEnabled(not busy)
@@ -1969,10 +2033,57 @@ class InspectorDialog(QDialog):
         self.live_drawer.setVisible(checked)
         self.btn_live_settings.setText("Live Settings ◂" if checked else "Live Settings ▸")
 
+    def _on_drawer_scope_changed(self, scope: str) -> None:
+        prev_halftone = self.settings.mono.halftone_protection
+        if scope == "file":
+            self.job.settings_override = self.settings.clone()
+            self.job.override_label = self.job.override_label or "Custom"
+            self.file_override_updated.emit(
+                self.job.id, self.job.settings_override.clone(), self.job.override_label
+            )
+            self.lbl_footer_status.setText(
+                f"Editing per-file override ({self.job.override_label}) for {Path(self.job.input_path).name}."
+            )
+        else:
+            self.job.settings_override = None
+            self.job.override_label = ""
+            self.file_override_updated.emit(self.job.id, None, "")
+            self.settings = self._global_settings.clone()
+            self.live_drawer.load_settings(self.settings)
+            self.lbl_footer_status.setText("Switched back to Global Settings.")
+            self._on_settings_mutated(
+                halftone_changed=(abs(prev_halftone - self.settings.mono.halftone_protection) > 1e-6)
+            )
+
+    def _on_drawer_preset_selected(self, preset_id: str) -> None:
+        if self.live_drawer.edit_scope() == "file":
+            preset_name = "Custom"
+            for p in self.live_drawer._presets:
+                if p.id == preset_id:
+                    preset_name = p.name
+                    break
+            self.job.override_label = preset_name
+        else:
+            self.preset_selected.emit(preset_id)
+
     def _on_drawer_settings_edited(self, new_settings: CompressionSettings) -> None:
         prev_halftone = self.settings.mono.halftone_protection
         self.settings = new_settings.clone()
-        self.settings_edited.emit(self.settings.clone())
+        if self.live_drawer.edit_scope() == "file":
+            self.job.settings_override = self.settings.clone()
+            # Keep preset name only if settings match that preset untouched; otherwise label as Custom
+            label = "Custom"
+            for p in self.live_drawer._presets:
+                if p.id == self.settings.preset_id and p.settings.to_dict() == self.settings.to_dict():
+                    label = p.name
+                    break
+            self.job.override_label = label
+            self.file_override_updated.emit(
+                self.job.id, self.job.settings_override.clone(), self.job.override_label
+            )
+        else:
+            self._global_settings = self.settings.clone()
+            self.settings_edited.emit(self.settings.clone())
         self._on_settings_mutated(
             halftone_changed=(abs(prev_halftone - self.settings.mono.halftone_protection) > 1e-6)
         )
