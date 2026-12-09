@@ -1,0 +1,21 @@
+# PDF Compressor Documentation
+
+Welcome to the documentation for **PDF Compressor** (`v1.0.1`), a Windows desktop (PySide6 / Qt 6) and headless CLI PDF optimization utility powered by a hybrid **pikepdf (QPDF)**, **PyMuPDF**, **Pillow (OpenJPEG + libtiff)**, **NumPy**, **Ghostscript**, and **`jbig2enc`** pipeline.
+
+## Documentation Index
+
+| Guide | Description |
+|---|---|
+| [Installation & External Tools](installation.md) | Requirements, Python/source install, optional accelerators (`zopfli`, `mozjpeg-lossless-optimization`), Ghostscript and `jbig2enc` setup on Windows, and portable vs. `%APPDATA%` configuration storage. |
+| [Desktop GUI User Guide](user-guide.md) | Walkthrough of the batch queue, Settings Panel tabs, custom presets, Target File-Size mode, and the Before/After Inspector (Size Breakdown, Output Size Estimator, Split Curtain / Side-by-Side Visual Diff, Per-Page Overrides, and Quick Single-Page Preview). |
+| [CLI Reference](cli-reference.md) | Full reference for `pdf-compressor` (`gui`, `analyze`, `compress`), all flags, defaults, JSON output schema, exit codes, and ready-to-use PowerShell examples. |
+| [Compression Pipeline & Presets](compression-pipeline.md) | Detailed comparison of the 6 built-in presets and technical explanations of page classification, Hybrid 2/3-Layer MRC & ROI Photo Cutouts, 1-bit binarization, JBIG2 vs. CCITT Group 4 routing, content-aware image shootouts, OCR font zeroing, Target File-Size search, and Output Size Estimation. |
+| [Architecture & Python API](architecture.md) | Package layout, module responsibilities, data-flow diagrams, threading/cancellation model, safety guarantees, and programmatic Python API examples. |
+| [Development, Testing & Packaging](development.md) | Running the `pytest` suite (including offscreen PySide6 GUI tests), building portable and single-file Windows `.exe` bundles via `build_exe.py`, and release checksum verification. |
+
+## Highlights at a Glance
+
+- **Zero External Requirements Out of the Box**: Works immediately with pure Python dependencies (`PySide6`, `pikepdf`, `PyMuPDF`, `Pillow`, `numpy`), automatically upgrading capabilities when **Ghostscript** (`gswin64c.exe`) and/or **`jbig2enc`** (`jbig2.exe`) are installed.
+- **Six Built-In Presets + Custom JSON Profiles**: *Lossless Optimize*, *Print / Prepress*, *Ebook / Balanced*, *Web / Screen*, *Maximum Compression (Standard)*, and *Acrobat-Style Maximum Compression*.
+- **Acrobat-Style Hybrid Engine**: Automatically classifies every page (Born-Digital Vector, Scanned Text, Compound Mixed Text+Color Scan, Grayscale Photo, Color Photo), preserves invisible `3 Tr` OCR layers, bookmarks, page labels, and clickable links, and never rasterizes vector pages unless explicitly forced.
+- **Built-In Safety Guarantees**: Atomic temporary-file writes (`os.replace`), anti-inflation *"Keep original if compressed is larger"* protection, shared indirect XObject reference tracking, and clean subprocess termination on cancel.
