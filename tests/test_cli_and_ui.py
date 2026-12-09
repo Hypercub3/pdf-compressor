@@ -685,6 +685,34 @@ def test_pyside6_inspector_live_sync_file_switching_and_diff_tools(tmp_path: Pat
     assert dlg._last_estimate is not None
     assert dlg._last_estimate.exact is True
 
+    # Rapid page flipping while previews are in flight must never crash or leak QThreads
+    pdf_multi = tmp_path / "rapid_pages.pdf"
+    doc_m = fitz.open()
+    for p_idx in range(6):
+        _insert_scanned_page_with_ocr(
+            doc_m, _make_color_photo_image(500, 650), ocr_text=f"Rapid Page {p_idx + 1}"
+        )
+    doc_m.save(str(pdf_multi))
+    doc_m.close()
+
+    win._enqueue_paths([str(pdf_multi)])
+    multi_job = win.queue_widget.jobs()[-1]
+    dlg.switch_job(multi_job)
+    app.processEvents()
+    for _ in range(5):
+        dlg.btn_next.click()
+        dlg._run_quick_preview()
+        app.processEvents()
+    for _ in range(100):
+        app.processEvents()
+        if dlg._preview_worker is None and not dlg._pending_preview and not dlg._retired_workers:
+            break
+        import time as _time
+        _time.sleep(0.05)
+    assert dlg.spin_page.value() == 6
+    assert dlg._preview_page_index == 5
+    assert not dlg._retired_workers
+
     dlg.close()
     win.close()
     app.processEvents()

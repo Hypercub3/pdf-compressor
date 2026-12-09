@@ -1331,6 +1331,9 @@ class InspectorDialog(QDialog):
         self._analyze_worker: _AnalyzeWorker | None = None
         self._preview_worker: _SinglePagePreviewWorker | None = None
         self._estimate_worker: _EstimateWorker | None = None
+        self._retired_workers: list[QThread] = []
+        self._pending_preview: bool = False
+        self._closing: bool = False
         self._updating_file_combo = False
         self._updating_filter_combo = False
 
@@ -1726,9 +1729,10 @@ class InspectorDialog(QDialog):
         """Switch the open Inspector to a different queued PDF without closing the window."""
         if job.id == self.job.id and self._before_doc is not None:
             return
-        self._cancel_active_workers()
         self._auto_preview_timer.stop()
         self._zoom_rerender_timer.stop()
+        self._pending_preview = False
+        self._retire_all_workers()
         self._generation += 1
         self._preview_req_id += 1
 
@@ -2235,16 +2239,19 @@ class InspectorDialog(QDialog):
                 self._after_doc = None
 
     def _start_analysis(self) -> None:
+        self._retire_worker(self._analyze_worker)
         gen = self._generation
-        self._analyze_worker = _AnalyzeWorker(
+        worker = _AnalyzeWorker(
             gen,
             self.job.input_path,
             self.job.output_path,
             self.job.password,
             self.settings.mono.halftone_protection,
         )
-        self._analyze_worker.finished_analysis.connect(self._on_analysis_done)
-        self._analyze_worker.start()
+        worker.finished_analysis.connect(self._on_analysis_done)
+        worker.finished.connect(lambda w=worker: self._on_worker_finished(w))
+        self._analyze_worker = worker
+        worker.start()
 
     def _on_analysis_done(self, generation: int, before: SizeBreakdown, after: SizeBreakdown | None) -> None:
         if generation != self._generation:
@@ -2509,7 +2516,8 @@ class InspectorDialog(QDialog):
         max_samples = 12 if mode == "balanced" else 5
         force_exact = mode == "exact"
 
-        self._estimate_worker = _EstimateWorker(
+        self._retire_worker(self._estimate_worker)
+        worker = _EstimateWorker(
             generation=self._generation,
             input_path=self.job.input_path,
             settings=est_settings,
@@ -2519,10 +2527,11 @@ class InspectorDialog(QDialog):
             max_sample_pages=max_samples,
             force_exact=force_exact,
         )
-        self._estimate_worker.progress_updated.connect(self._on_estimate_progress)
-        self._estimate_worker.estimate_ready.connect(self._on_estimate_ready)
-        self._estimate_worker.finished.connect(self._on_estimate_thread_finished)
-        self._estimate_worker.start()
+        worker.progress_updated.connect(self._on_estimate_progress)
+        worker.estimate_ready.connect(self._on_estimate_ready)
+        worker.finished.connect(lambda w=worker: self._on_estimate_thread_finished(w))
+        self._estimate_worker = worker
+        worker.start()
 
     def _on_estimate_progress(self, generation: int, frac: float, msg: str) -> None:
         if generation != self._generation:
@@ -2538,11 +2547,14 @@ class InspectorDialog(QDialog):
         self.btn_estimate.style().unpolish(self.btn_estimate)
         self.btn_estimate.style().polish(self.btn_estimate)
 
-    def _on_estimate_thread_finished(self) -> None:
-        worker = self._estimate_worker
-        was_cancelled = bool(worker and worker.token.is_cancelled)
+    def _on_estimate_thread_finished(self, worker: _EstimateWorker) -> None:
+        was_cancelled = bool(worker.token.is_cancelled)
+        is_current = worker is self._estimate_worker
+        self._on_worker_finished(worker)
+        if not is_current:
+            return
         self._reset_estimate_button()
-        if was_cancelled:
+        if was_cancelled and not self._closing:
             self.lbl_estimate_summary.setText(
                 "Estimate cancelled — click 'Estimate Output Size' to run again."
             )
@@ -2603,10 +2615,18 @@ class InspectorDialog(QDialog):
 
     def _run_quick_preview(self) -> None:
         self._auto_preview_timer.stop()
-        if not self._before_doc:
+        if self._closing or not self._before_doc:
             return
         if self._preview_worker is not None and self._preview_worker.isRunning():
+            # Cancel current preview and coalesce into a single follow-up run once it exits
             self._preview_worker.cancel()
+            self._pending_preview = True
+            idx = self.spin_page.value() - 1
+            self.lbl_preview_info.setText(f"Updating preview for page {idx + 1}...")
+            return
+
+        self._pending_preview = False
+        self._retire_worker(self._preview_worker)
 
         self._preview_req_id += 1
         req_id = self._preview_req_id
@@ -2626,8 +2646,20 @@ class InspectorDialog(QDialog):
             self.job.password,
         )
         worker.preview_ready.connect(self._on_preview_ready)
+        worker.finished.connect(lambda w=worker: self._on_preview_worker_finished(w))
         self._preview_worker = worker
         worker.start()
+
+    def _on_preview_worker_finished(self, worker: _SinglePagePreviewWorker) -> None:
+        is_current = worker is self._preview_worker
+        self._on_worker_finished(worker)
+        if not is_current:
+            return
+        if not self._pending_preview and not self._closing:
+            self.btn_quick_preview.setText("Preview Page")
+        if self._pending_preview and not self._closing and self._before_doc is not None:
+            self._pending_preview = False
+            self._run_quick_preview()
 
     def _on_preview_ready(
         self,
@@ -2670,15 +2702,55 @@ class InspectorDialog(QDialog):
             f"{format_bytes(orig_b)} -> {format_bytes(comp_b)} ({pct:+.1f}% saved){ssim_txt}{dpi_txt}"
         )
 
+    def _retire_worker(self, worker: QThread | None) -> None:
+        """Keep a strong reference to any running QThread until Qt finishes it (prevents QThread abort)."""
+        if worker is None:
+            return
+        if worker is self._analyze_worker:
+            self._analyze_worker = None
+        elif worker is self._preview_worker:
+            self._preview_worker = None
+        elif worker is self._estimate_worker:
+            self._estimate_worker = None
+
+        if worker.isRunning():
+            if hasattr(worker, "cancel"):
+                worker.cancel()  # type: ignore[attr-defined]
+            if worker not in self._retired_workers:
+                self._retired_workers.append(worker)
+        else:
+            worker.deleteLater()
+
+    def _retire_all_workers(self) -> None:
+        for w in (self._estimate_worker, self._preview_worker, self._analyze_worker):
+            self._retire_worker(w)
+
+    def _on_worker_finished(self, worker: QThread) -> None:
+        if worker is self._analyze_worker:
+            self._analyze_worker = None
+        elif worker is self._preview_worker:
+            self._preview_worker = None
+        elif worker is self._estimate_worker:
+            self._estimate_worker = None
+        if worker in self._retired_workers:
+            self._retired_workers.remove(worker)
+        worker.deleteLater()
+
     def _cancel_active_workers(self) -> None:
-        if self._estimate_worker is not None and self._estimate_worker.isRunning():
-            self._estimate_worker.cancel()
-            self._estimate_worker.wait(5000)
-        if self._preview_worker is not None and self._preview_worker.isRunning():
-            self._preview_worker.cancel()
-            self._preview_worker.wait(5000)
-        if self._analyze_worker is not None and self._analyze_worker.isRunning():
-            self._analyze_worker.wait(5000)
+        all_workers: list[QThread] = []
+        for w in (self._estimate_worker, self._preview_worker, self._analyze_worker, *self._retired_workers):
+            if w is not None and w not in all_workers:
+                all_workers.append(w)
+        for w in all_workers:
+            if w.isRunning() and hasattr(w, "cancel"):
+                w.cancel()  # type: ignore[attr-defined]
+        for w in all_workers:
+            if w.isRunning():
+                w.wait(10000)
+        self._retired_workers.clear()
+        self._analyze_worker = None
+        self._preview_worker = None
+        self._estimate_worker = None
 
     def _close_preview_and_pinned_docs(self) -> None:
         for attr in ("_preview_doc", "_pinned_doc"):
@@ -2703,6 +2775,8 @@ class InspectorDialog(QDialog):
                 setattr(self, attr, None)
 
     def closeEvent(self, event) -> None:
+        self._closing = True
+        self._pending_preview = False
         self._auto_preview_timer.stop()
         self._zoom_rerender_timer.stop()
         self._cancel_active_workers()
