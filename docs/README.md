@@ -1,13 +1,13 @@
 # PDF Compressor Documentation
 
-Welcome to the documentation for **PDF Compressor** (`v1.0.2`), a Windows desktop (PySide6 / Qt 6) and headless CLI PDF optimization utility powered by a hybrid **pikepdf (QPDF)**, **PyMuPDF**, **Pillow (OpenJPEG + libtiff)**, **NumPy**, **Ghostscript**, and **`jbig2enc`** pipeline.
+Welcome to the documentation for **PDF Compressor** (`v1.1.0`), a Windows desktop (PySide6 / Qt 6) and headless CLI PDF optimization utility powered by a hybrid **pikepdf (QPDF)**, **PyMuPDF**, **Pillow (OpenJPEG + libtiff)**, **NumPy**, **Ghostscript**, and **`jbig2enc`** pipeline.
 
 ## Documentation Index
 
 | Guide | Description |
 |---|---|
 | [Installation & External Tools](installation.md) | Requirements, Python/source install, optional accelerators (`zopfli`, `mozjpeg-lossless-optimization`), Ghostscript and `jbig2enc` setup on Windows, and portable vs. `%APPDATA%` configuration storage. |
-| [Desktop GUI User Guide](user-guide.md) | Walkthrough of the batch queue, Settings Panel tabs, custom presets, Target File-Size mode, and the Before/After Inspector (Size Breakdown, Output Size Estimator, Split Curtain / Side-by-Side Visual Diff, Per-Page Overrides, and Quick Single-Page Preview). |
+| [Desktop GUI User Guide](user-guide.md) | Walkthrough of the batch queue, Per-File Overrides, Settings Panel tabs, custom presets, Target File-Size mode, and the modeless live Before/After Inspector (Size Breakdown, Fast/Balanced/Exact Output Size Estimator, Split Curtain / Side-by-Side / Diff Heatmap + SSIM, Live Settings drawer, OCR overlay, Pin A baseline, and Per-Page/Range Overrides). |
 | [CLI Reference](cli-reference.md) | Full reference for `pdf-compressor` (`gui`, `analyze`, `compress`), all flags, defaults, JSON output schema, exit codes, and ready-to-use PowerShell examples. |
 | [Compression Pipeline & Presets](compression-pipeline.md) | Detailed comparison of the 6 built-in presets and technical explanations of page classification, Hybrid 2/3-Layer MRC & ROI Photo Cutouts, 1-bit binarization, JBIG2 vs. CCITT Group 4 routing, content-aware image shootouts, OCR font zeroing, Target File-Size search, and Output Size Estimation. |
 | [Architecture & Python API](architecture.md) | Package layout, module responsibilities, data-flow diagrams, threading/cancellation model, safety guarantees, and programmatic Python API examples. |

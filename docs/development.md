@@ -35,11 +35,11 @@ python -m pytest -v
   - Intelligent page classification (`BORN_DIGITAL`, `SCANNED_TEXT`, `MIXED_SCAN`, `GRAYSCALE_PHOTO`, `COLOR_PHOTO`), sparse line-art routing, and halftone protection.
   - Hybrid 2/3-Layer MRC and ROI Photo Cutout composition, OCR layer preservation (`3 Tr`), and zero-byte invisible OCR font stripping.
   - Content-aware image XObject shootouts (`/Indexed` Predictor 15 Flate vs. JPEG vs. JPX), `/SMask` optimization, off-page pixel cropping, CMYK → sRGB, and SSIM floor checks.
-  - Target File-Size mode binary search, `AcrobatMaxPassCache`, stratified Output Size Estimator (exact small-doc and multi-page sampled paths), cancellation, anti-inflation protection, and portable vs. `%APPDATA%` `PresetStore` config resolution.
+  - Target File-Size mode binary search, `AcrobatMaxPassCache`, stratified Output Size Estimator (exact small-doc and multi-page sampled paths), `BatchRunner` per-file `settings_override` isolation, cancellation, anti-inflation protection, and portable vs. `%APPDATA%` `PresetStore` config resolution.
 - **`tests/test_cli_and_ui.py`**:
   - End-to-end CLI `compress` and `analyze --json` tests (including PDF 1.3 CCITT G4 enforcement).
   - Real Ghostscript pipeline integration test (automatically skipped if Ghostscript is not installed).
-  - Offscreen PySide6 GUI smoke tests (`QT_QPA_PLATFORM=offscreen`) exercising `MainWindow`, `SettingsPanel` codec controls, engine-aware auto-dimming and dynamic disabled-state hover tooltips, `InspectorDialog` per-page overrides, Output Size Estimator UI updates, and rich HTML hover tooltips.
+  - Offscreen PySide6 GUI tests (`QT_QPA_PLATFORM=offscreen`) exercising `MainWindow`, `SettingsPanel` codec controls, sidebar horizontal fit without scrollbars, two-way keyboard-editable slider spinboxes, engine-aware auto-dimming and dynamic disabled-state hover tooltips, main-screen per-file overrides (inline dropdown, Pin Current Settings, Load into Panel, Reset to Global, Clear Page Overrides), modeless `InspectorDialog` live two-way settings sync & Edit Scope (`Global` vs. `This File Only`), PDF switching, rapid page-flipping thread safety, Diff Heatmap + SSIM, OCR overlay, Baseline A pinning, dynamic Render DPI, `Exact` size estimation, and rich HTML hover tooltips.
 
 Run a targeted subset:
 
@@ -82,7 +82,7 @@ python build_exe.py --onefile
 
 ## 4. Release Packaging & Checksums
 
-When preparing a release (e.g., `releases/v1.0.2/`):
+When preparing a release (e.g., `releases/v1.1.0/`):
 
 1. Bump `__version__` in `src/pdf_compressor/__init__.py` and `version` in `pyproject.toml`.
 2. Run `python -m pytest -v` and confirm all tests pass.
@@ -90,5 +90,5 @@ When preparing a release (e.g., `releases/v1.0.2/`):
 4. Generate SHA-256 verification checksums in PowerShell:
 
 ```powershell
-Get-FileHash .\PDFCompressor-v1.0.2-win64-portable.zip, .\PDFCompressor-v1.0.2-win64.exe -Algorithm SHA256
+Get-FileHash .\PDFCompressor-v1.1.0-win64-portable.zip, .\PDFCompressor-v1.1.0-win64.exe -Algorithm SHA256
 ```

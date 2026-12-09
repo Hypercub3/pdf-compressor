@@ -1694,10 +1694,11 @@ def build_job_name_tooltip(job: JobItem) -> str:
         bullets.append(("Pages", str(job.page_count)))
     if job.settings_override is not None:
         lbl = job.override_label or "Custom"
+        eng = getattr(job.settings_override.engine, "value", str(job.settings_override.engine))
         bullets.append(
             (
                 "File override",
-                f"{lbl} (engine={job.settings_override.engine.value}, Q={job.settings_override.images.quality})",
+                f"{lbl} (engine={eng}, Q={job.settings_override.images.quality})",
             )
         )
     if job.page_overrides:
@@ -1727,9 +1728,11 @@ def build_job_override_tooltip(job: JobItem) -> str:
 
     s = job.settings_override
     lbl = job.override_label or "Custom"
+    eng = getattr(s.engine, "value", str(s.engine))
+    codec = getattr(s.images.codec, "value", str(s.images.codec))
     bullets = [
-        ("Engine", s.engine.value),
-        ("Images", f"{s.images.color_dpi} DPI @ Q{s.images.quality} ({s.images.codec.value})" if s.images.enable_downsample else f"No downsample ({s.images.codec.value})"),
+        ("Engine", eng),
+        ("Images", f"{s.images.color_dpi} DPI @ Q{s.images.quality} ({codec})" if s.images.enable_downsample else f"No downsample ({codec})"),
         ("Target size", f"<= {s.target_size.target_mb:.2f} MB" if s.target_size.enabled else "Off"),
     ]
     if job.page_overrides:

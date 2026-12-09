@@ -120,7 +120,7 @@ For standard Python compression and for embedded raster graphics on born-digital
 - **`/SMask` Optimization** (`optimize_smask_xobject`): Deletes redundant 100%-opaque `/SMask` streams, encodes binary `{0, 255}` masks with 1-bit CCITT Group 4, and downsamples/recompresses continuous-tone soft masks with PNG `/Predictor 15` Flate.
 - **Lossless JPEG Stripping** (`strip_jpeg_bloat_lossless`): In lossless mode, strips `COM`, `APP1` (EXIF/XMP), `APP3`–`APP13`, and `APP15` segments while strictly preserving `APP0` (JFIF), `APP2` (ICC), `APP14` (Adobe CMYK), and entropy-coded scan bytes (`SOS` onward), optionally followed by MozJPEG lossless Huffman optimization.
 - **ICC-Accurate CMYK → sRGB** (`convert_cmyk_to_srgb_accurate`): Converts CMYK images using their embedded `/ICCBased` profile via `PIL.ImageCms`, or a calibrated nonlinear colorimetric fallback.
-- **Near-Grayscale Demotion** (`profile_image_content`): Automatically converts neutral RGB images (`99th`-percentile chroma `< 6.0`) to 1-channel `DeviceGray`.
+- **Near-Grayscale Demotion** (`profile_image_content`): Optional setting (`auto_grayscale_neutral`, off by default in all profiles) that converts neutral RGB images (`99th`-percentile chroma `< 6.0`) to 1-channel `DeviceGray`.
 - **Multi-Codec Byte Shootout (`ImageCodec.AUTO`)**:
   - Evaluates progressive/Huffman-optimized JPEG (`4:4:4` chroma for Q >= 90 or sharp UI/diagrams; `4:2:0` for continuous-tone photos; baseline fallback for tiny `< 12 KB` images).
   - For UI screenshots, charts, and palette graphics (`unique_colors <= 256` or `<= 1400` with `>= 72%` flat adjacent pixels), also builds a `/Indexed` PNG `/Predictor 15` Flate candidate (optionally Zopfli-tightened) and writes whichever is smaller—never replacing an XObject unless the new stream is strictly smaller than the original.
@@ -154,7 +154,7 @@ When Target File-Size mode is enabled:
 
 `estimate_output_size` projects compressed file size before committing to a full compression run:
 
-- **Small PDFs (`<= max_sample_pages`, default 5)**: Executes an exact full-document dry-run into a temporary file (`exact=True`).
+- **Small PDFs (`<= max_sample_pages`, default 5, configurable up to 24; or `force_exact=True`)**: Executes an exact full-document dry-run into a temporary file (`exact=True`). In the GUI Inspector, this maps to **Fast (5p)**, **Balanced (12p)**, and **Exact (All)** accuracy modes.
 - **Larger PDFs**:
   1. Scans the entire PDF object graph with `pikepdf`, separating **page-unique** bytes, **multi-page shared** bytes, **document-level** bytes, and `JBIG2Globals`.
   2. For `ACROBAT_MAX`, classifies all pages (if `<= 30` pages) or 24 evenly spaced probe pages (plus any user-overridden pages) and allocates the sample budget across non-empty page strata (guaranteeing at least 1 sample per stratum and favoring `>= 2` samples in the `1bit` stratum so multi-page `JBIG2Globals` sharing activates realistically).

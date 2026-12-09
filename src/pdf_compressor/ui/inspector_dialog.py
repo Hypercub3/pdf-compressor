@@ -1446,24 +1446,24 @@ class InspectorDialog(QDialog):
         hl.addWidget(lbl_file)
 
         self.btn_prev_file = QPushButton("◀")
-        self.btn_prev_file.setFixedWidth(28)
-        self.btn_prev_file.setFixedHeight(26)
+        self.btn_prev_file.setObjectName("IconBtn")
+        self.btn_prev_file.setFixedSize(26, 26)
         set_tooltip(self.btn_prev_file, INSPECTOR_TOOLTIPS["btn_prev_file"])
         self.btn_prev_file.clicked.connect(lambda: self._step_file(-1))
         hl.addWidget(self.btn_prev_file)
+
+        self.btn_next_file = QPushButton("▶")
+        self.btn_next_file.setObjectName("IconBtn")
+        self.btn_next_file.setFixedSize(26, 26)
+        set_tooltip(self.btn_next_file, INSPECTOR_TOOLTIPS["btn_next_file"])
+        self.btn_next_file.clicked.connect(lambda: self._step_file(1))
+        hl.addWidget(self.btn_next_file)
 
         self.combo_file = QComboBox()
         _make_combo_compact(self.combo_file, min_chars=14)
         set_tooltip(self.combo_file, INSPECTOR_TOOLTIPS["combo_file"])
         self.combo_file.currentIndexChanged.connect(self._on_file_combo_changed)
         hl.addWidget(self.combo_file, stretch=1)
-
-        self.btn_next_file = QPushButton("▶")
-        self.btn_next_file.setFixedWidth(28)
-        self.btn_next_file.setFixedHeight(26)
-        set_tooltip(self.btn_next_file, INSPECTOR_TOOLTIPS["btn_next_file"])
-        self.btn_next_file.clicked.connect(lambda: self._step_file(1))
-        hl.addWidget(self.btn_next_file)
 
         self.btn_open_pdf = QPushButton("Open PDF...")
         self.btn_open_pdf.setFixedHeight(26)
@@ -2206,7 +2206,7 @@ class InspectorDialog(QDialog):
             return
         total = len(self._before_doc)
         idx = self.spin_page.value() - 1
-        ov = self.combo_override.currentData() or PageOverride.AUTO
+        ov = PageOverride(self.combo_override.currentData() or PageOverride.AUTO)
         ov_label = self.combo_override.currentText()
         cls = self._classifications.get(idx)
         cls_name = cls.kind.value.replace("_", " ").title() if cls else "this type"
@@ -2584,7 +2584,7 @@ class InspectorDialog(QDialog):
 
     def _on_override_changed(self) -> None:
         idx = self.spin_page.value() - 1
-        ov = self.combo_override.currentData() or PageOverride.AUTO
+        ov = PageOverride(self.combo_override.currentData() or PageOverride.AUTO)
         if ov == PageOverride.AUTO:
             self.overrides.pop(idx, None)
         else:

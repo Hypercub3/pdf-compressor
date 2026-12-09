@@ -1,16 +1,16 @@
 # PDF Compressor (Windows Desktop + Headless CLI)
 
-A production-quality Windows desktop PDF Compressor built with **Python 3.11+**, **PySide6 (Qt 6)**, **pikepdf (QPDF)**, **PyMuPDF**, **Pillow (OpenJPEG + libtiff)**, and **NumPy**, with auto-detected **Ghostscript** and **`jbig2enc`** support and graceful built-in fallbacks.
+A production-quality Windows desktop PDF Compressor (`v1.1.0`) built with **Python 3.11+**, **PySide6 (Qt 6)**, **pikepdf (QPDF)**, **PyMuPDF**, **Pillow (OpenJPEG + libtiff)**, and **NumPy**, with auto-detected **Ghostscript** and **`jbig2enc`** support and graceful built-in fallbacks.
 
 ## Key Features
 
 - **Hybrid Compression Engine (`core/`)**:
   - **Lossless Optimize**: PDF 1.5+ object streams, Level-9 / Zopfli Flate stream recompression, lossless JPEG EXIF/APPn/thumbnail stripping, opaque `/SMask` elimination, duplicate image/font/ICC XObject deduplication, unreferenced `/Resources` pruning, and `/PieceInfo` & orphan cleanup with zero visual loss.
-  - **Built-in Presets**: *Lossless Optimize*, *Print / Prepress*, *Ebook / Balanced*, *Web / Screen*, *Maximum Compression (Standard)*, and *Acrobat-Style Maximum Compression* — plus custom JSON preset save/duplicate/import/export.
+  - **Built-in Presets**: *Lossless Optimize*, *Print / Prepress*, *Ebook / Balanced*, *Web / Screen*, *Maximum Compression (Standard)*, and *Acrobat-Style Maximum Compression* — plus custom JSON preset save/update/duplicate/import/export.
   - **Acrobat-Style Maximum Compression**:
     - Intelligent automatic page classification (Born-Digital Vector vs. Scanned Text vs. **Compound Mixed Text+Color Scan** vs. Grayscale/Color Photo) with aged/yellowed paper normalization and configurable **Halftone & Photo Protection**.
     - **Hybrid 2/3-Layer MRC & ROI Photo Cutouts (`core/mrc.py`)**: Decomposes compound mixed pages into razor-sharp 300 DPI 1-bit text/stamp masks (sharing `JBIG2Globals` dictionaries with pure text pages) over a 120 DPI text-inpainted JPX/JPEG background, or tight-cropped 150 DPI photo overlays.
-    - **Content-Aware Vector-Page Image Pipeline (`core/image_codecs.py`)**: Optimizes embedded graphics on born-digital pages via per-XObject byte shootouts (`4/8-bit /Indexed` PNG-Predictor-15 Flate for UI/screenshots/diagrams vs. Progressive JPEG vs. JPEG 2000), near-grayscale auto-demotion, `/SMask` cleanup, accurate `ImageCms` CMYK->sRGB, off-page pixel cropping, and optional perceptual SSIM floors.
+    - **Content-Aware Vector-Page Image Pipeline (`core/image_codecs.py`)**: Optimizes embedded graphics on born-digital pages via per-XObject byte shootouts (`4/8-bit /Indexed` PNG-Predictor-15 Flate for UI/screenshots/diagrams vs. Progressive JPEG vs. JPEG 2000), optional near-grayscale auto-demotion (off by default), `/SMask` cleanup, accurate `ImageCms` CMYK->sRGB, off-page pixel cropping, and optional perceptual SSIM floors.
     - **Scan Hygiene & Native Font Optimization (`core/binarize.py`, `core/fonts.py`)**: Scanner border-bar & binder punch-hole removal, topology-preserving kFill 1-px stroke notch smoothing, OCR-safe projection-profile deskew, direct 1-bit repacking, native `PyMuPDF` font subsetting, and **zero-byte invisible `3 Tr` OCR font substitution**.
     - **First-class 1-Bit Codec selector**: **Auto (Smart 1-Bit)**, **JBIG2** (`Lossless` with `-s -r` symbol refinement when supported, `Safe High-Threshold Symbol`, `Lossy Symbol + Multi-Page JBIG2Globals`), and **CCITT Group 4 Only** (`/CCITTFaxDecode`, `K=-1`, 100% lossless, universal PDF 1.2+ compatibility).
     - **Structural Compaction**: Optional `/StructTreeRoot` accessibility-tree stripping, hidden `OFF` Optional Content layer pruning, `/OutputIntents` ICC stripping, and `0.01 pt` vector coordinate precision compaction.
@@ -18,8 +18,20 @@ A production-quality Windows desktop PDF Compressor built with **Python 3.11+**,
   - **Target File-Size Mode**: Lossless pre-pass + asset-cached monotonic binary search with live pass telemetry and configurable DPI/quality floor.
   - **Safety Guarantees**: Never rasterizes born-digital vector pages unless explicitly forced; atomic temp-file writes; anti-inflation *"Keep original if compressed is larger"* protection; clean subprocess termination on cancel.
 - **Desktop GUI (`ui/`)**:
-  - Light & Dark themes, HiDPI scaling, drag-and-drop files/folders, parallel batch queue with Pause/Resume/Cancel, and interactive encrypted-PDF password prompts.
-  - **Before/After Inspector**: Object-graph Size Breakdown (no double-counting of shared indirect objects) with stacked bar chart & optimization hints, plus interactive **Split Curtain** / **Side-by-Side** visual diff, synchronized zoom/pan, **Per-Page Overrides** (`Auto`, `Force 1-Bit JBIG2`, `Force 1-Bit CCITT G4`, `Force Grayscale`, `Force Color`), and **Quick Single-Page Preview** (<1–2s).
+  - Light & Dark themes, HiDPI scaling, drag-and-drop files/folders, parallel batch queue with Pause/Resume/Cancel, interactive encrypted-PDF password prompts, engine-aware auto-dimming with rich hover tooltips, compact horizontal-overflow-free settings tabs, and **keyboard-editable slider values**.
+  - **Main-Screen Per-File Overrides**: Assign different presets or pinned custom settings to individual PDFs in the same batch via inline per-row **Override** dropdowns, multi-select right-click context menu, or the **Pin Current Settings / Load into Panel / Reset to Global / Clear Page Overrides** strip below the queue.
+  - **Modeless Live Before/After Inspector**: Stays open alongside the main window with a built-in **PDF switcher** (`◀` / `▶` + file dropdown + **Open PDF…**), collapsible two-way **Live Settings** drawer (`Global` vs. `This File Only` scope), debounced cancellable **Auto Preview**, **Split Curtain / Side-by-Side / Diff Heatmap (`1×/4×/10×`) + live SSIM**, zoom-aware **Render DPI**, **Pin A** A/B snapshot comparison, **OCR text-box overlay**, **Hold Original (`Space`)**, classification page filter, bulk **Range…** per-page overrides, **Fast / Balanced / Exact** Output Size Estimator, **Compress This PDF** button, and object-graph **Size Breakdown** chart & table.
+
+## Documentation & Releases
+
+- Full documentation lives under [docs/](docs/README.md):
+  - [Desktop GUI User Guide](docs/user-guide.md)
+  - [CLI Reference](docs/cli-reference.md)
+  - [Compression Pipeline & Presets](docs/compression-pipeline.md)
+  - [Installation & External Tools](docs/installation.md)
+  - [Architecture & Python API](docs/architecture.md)
+  - [Development, Testing & Packaging](docs/development.md)
+- Latest Windows release notes & checksums: [releases/v1.1.0/RELEASE_NOTES.md](releases/v1.1.0/RELEASE_NOTES.md)
 
 ## Quick Start (Windows)
 

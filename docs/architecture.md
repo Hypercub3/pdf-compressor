@@ -38,10 +38,10 @@ PDF Compressor/
     │   ├── image_codecs.py         # Content profiling, JPEG/Indexed Flate shootouts, SMask, CMYK->sRGB, SSIM, off-page crop
     │   └── fonts.py                # PyMuPDF native font subsetting & zero-byte `3 Tr` OCR font stripping
     └── ui/
-        ├── main_window.py          # Main PySide6 window, toolbar, worker signals, password prompt, theme toggle
-        ├── queue_widget.py         # Drag-and-drop batch queue table with inline progress bars & per-row actions
-        ├── settings_panel.py       # Preset/Engine card, Target File-Size box, and 5 engine-aware settings tabs
-        ├── inspector_dialog.py     # Before/After Inspector (Estimator, Visual Diff canvas, Size Breakdown chart/table)
+        ├── main_window.py          # Main PySide6 window, toolbar, Selected-File Override strip, modeless Inspector sync
+        ├── queue_widget.py         # Drag-and-drop batch queue with inline Override dropdowns, multi-select menu & progress
+        ├── settings_panel.py       # Preset/Engine card, Target File-Size box, keyboard-editable sliders & 5 settings tabs
+        ├── inspector_dialog.py     # Modeless live Inspector (PDF switcher, Live Settings drawer, Diff Heatmap/SSIM, OCR overlay, Estimator, Size Breakdown)
         ├── theme.py                # Fusion Dark & Light QSS stylesheets and category chart color tokens
         └── tooltips.py             # Rich HTML hover tooltip builders for all controls, cells, and chart segments
 ```
@@ -85,10 +85,12 @@ flowchart TD
 
 - **Batch Concurrency (`core/worker.py:BatchRunner`)**:
   - Runs a lightweight coordinator daemon thread managing a `ThreadPoolExecutor` (`max_workers`).
+  - Resolves per-file `JobItem.settings_override` ahead of global batch settings (merging `JobItem.page_overrides` on top).
   - Supports **Pause / Resume** via a `threading.Event` checked between queued items, and **Cancel All** via per-job `CancellationToken` instances.
   - Emits progress, status, telemetry, and completion callbacks which `MainWindow` marshals onto the Qt main thread via `Signal` objects (`sig_job_status`, `sig_job_progress`, `sig_job_telemetry`, `sig_job_finished`, `sig_batch_done`).
 - **Inspector Background Workers (`ui/inspector_dialog.py`)**:
-  - Uses dedicated `QThread` subclasses (`_AnalyzeWorker`, `_SinglePagePreviewWorker`, `_EstimateWorker`) so analysis, size estimation, and 1-page previews never block the UI event loop. `_EstimateWorker` supports cooperative cancellation via `CancellationToken`.
+  - Uses dedicated `QThread` subclasses (`_AnalyzeWorker`, `_SinglePagePreviewWorker`, `_EstimateWorker`) so analysis, size estimation, and debounced 1-page previews never block the UI event loop.
+  - Both `_EstimateWorker` and `_SinglePagePreviewWorker` support cooperative cancellation via `CancellationToken`; rapid page/settings updates coalesce into a single pending preview while retired threads remain strongly referenced until `finished` so Qt never destroys a live thread.
 - **Subprocess & Temp-File Cleanup (`core/tools.py:CancellationToken`)**:
   - All external subprocesses (`Ghostscript`, `jbig2enc`) are spawned with `CREATE_NO_WINDOW` on Windows and registered with the active `CancellationToken`.
   - Calling `token.cancel()` sets the cancel flag and terminates active processes (`terminate()`, escalating to `kill()` after 2s).
@@ -161,7 +163,7 @@ from pdf_compressor.core.estimator import estimate_output_size
 from pdf_compressor.core.models import get_builtin_preset
 
 settings = get_builtin_preset("acrobat-max").settings
-est = estimate_output_size("book.pdf", settings, max_sample_pages=5)
+est = estimate_output_size("book.pdf", settings, max_sample_pages=5)  # or max_sample_pages=12 / force_exact=True
 print(
     f"Estimated: {est.estimated_bytes:,} B "
     f"(range {est.low_bytes:,} - {est.high_bytes:,} B, "

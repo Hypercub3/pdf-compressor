@@ -1191,7 +1191,7 @@ class SettingsPanel(QWidget):
         s = CompressionSettings()
         cur_preset = self.current_preset()
         s.preset_id = cur_preset.id if cur_preset else "custom"
-        s.engine = self.combo_engine.currentData() or EngineKind.AUTO
+        s.engine = EngineKind(self.combo_engine.currentData() or EngineKind.AUTO)
         s.force_rasterize = self.chk_force_raster.isChecked()
 
         s.target_size.enabled = self.rb_target_mode.isChecked()
@@ -1207,20 +1207,26 @@ class SettingsPanel(QWidget):
         s.images.gray_threshold_dpi = int(self.spin_gray_thresh.value())
         s.images.mono_dpi = int(self.spin_mono_dpi.value())
         s.images.mono_threshold_dpi = int(self.spin_mono_thresh.value())
-        s.images.downsample_filter = self.combo_filter.currentData() or DownsampleFilter.BICUBIC
-        s.images.codec = self.combo_img_codec.currentData() or ImageCodec.AUTO
+        s.images.downsample_filter = DownsampleFilter(
+            self.combo_filter.currentData() or DownsampleFilter.BICUBIC
+        )
+        s.images.codec = ImageCodec(self.combo_img_codec.currentData() or ImageCodec.AUTO)
         s.images.quality = int(self.slider_quality.value())
         s.images.ssim_floor = float(self.spin_ssim_floor.value())
-        s.images.color_conversion = self.combo_color_conv.currentData() or ColorConversion.ORIGINAL
+        s.images.color_conversion = ColorConversion(
+            self.combo_color_conv.currentData() or ColorConversion.ORIGINAL
+        )
         s.images.auto_grayscale_neutral = self.chk_auto_gray.isChecked()
         s.images.optimize_smask = self.chk_opt_smask.isChecked()
         s.images.crop_clipped_images = self.chk_crop_clipped.isChecked()
         s.images.lossless_jpeg_optimize = self.chk_lossless_jpeg.isChecked()
 
-        s.mono.mode = self.combo_mono_mode.currentData() or MonoConversionMode.AUTO
-        s.mono.mono_codec = self.combo_mono_codec.currentData() or MonoCodec.AUTO
+        s.mono.mode = MonoConversionMode(self.combo_mono_mode.currentData() or MonoConversionMode.AUTO)
+        s.mono.mono_codec = MonoCodec(self.combo_mono_codec.currentData() or MonoCodec.AUTO)
         s.mono.text_dpi = int(self.spin_text_dpi.value())
-        s.mono.binarize_method = self.combo_bin_method.currentData() or BinarizeMethod.AUTO
+        s.mono.binarize_method = BinarizeMethod(
+            self.combo_bin_method.currentData() or BinarizeMethod.AUTO
+        )
         s.mono.fixed_threshold = int(self.slider_fixed_thresh.value())
         s.mono.darkness_bias = self.slider_darkness.value() / 100.0
         s.mono.background_normalize = self.chk_bg_norm.isChecked()
@@ -1229,13 +1235,13 @@ class SettingsPanel(QWidget):
         s.mono.stroke_smooth = self.chk_stroke_smooth.isChecked()
         s.mono.auto_deskew = self.chk_auto_deskew.isChecked()
         s.mono.halftone_protection = self.slider_halftone.value() / 100.0
-        s.mono.jbig2_mode = self.combo_jbig2_mode.currentData() or JBIG2Mode.SAFE_SYMBOL
+        s.mono.jbig2_mode = JBIG2Mode(self.combo_jbig2_mode.currentData() or JBIG2Mode.SAFE_SYMBOL)
         s.mono.jbig2_threshold = float(self.spin_jbig2_thresh.value())
         s.mono.jbig2_chunk_size = int(self.spin_jbig2_chunk.value())
-        s.mono.mixed_mode = self.combo_mixed_mode.currentData() or MixedPageMode.AUTO
+        s.mono.mixed_mode = MixedPageMode(self.combo_mixed_mode.currentData() or MixedPageMode.AUTO)
         s.mono.mrc_bg_dpi = int(self.spin_mrc_bg_dpi.value())
         s.mono.photo_dpi = int(self.spin_photo_dpi.value())
-        s.mono.photo_codec = self.combo_photo_codec.currentData() or PhotoCodec.JPX
+        s.mono.photo_codec = PhotoCodec(self.combo_photo_codec.currentData() or PhotoCodec.JPX)
         s.mono.photo_quality = int(self.slider_photo_quality.value())
 
         s.structure.target_pdf_version = str(self.combo_pdf_ver.currentData() or "1.5")
@@ -1255,7 +1261,7 @@ class SettingsPanel(QWidget):
         s.cleanup.strip_piece_info = strip_piece
         s.cleanup.strip_thumbnails = self.chk_strip_thumbs.isChecked()
         s.cleanup.strip_annotations = self.chk_strip_annots.isChecked()
-        s.cleanup.form_handling = self.combo_forms.currentData() or FormHandling.KEEP
+        s.cleanup.form_handling = FormHandling(self.combo_forms.currentData() or FormHandling.KEEP)
         s.cleanup.strip_bookmarks = self.chk_strip_bookmarks.isChecked()
         s.cleanup.strip_hyperlinks = self.chk_strip_links.isChecked()
         s.cleanup.strip_javascript = self.chk_strip_js.isChecked()
@@ -1267,11 +1273,13 @@ class SettingsPanel(QWidget):
 
     def collect_output_settings(self) -> OutputSettings:
         return OutputSettings(
-            mode=self.combo_out_mode.currentData() or OutputMode.SAME_FOLDER,
+            mode=OutputMode(self.combo_out_mode.currentData() or OutputMode.SAME_FOLDER),
             suffix=self.edit_suffix.text().strip(),
             output_dir=self.edit_out_dir.text().strip(),
             mirror_subfolders=self.chk_mirror_dirs.isChecked(),
-            collision_policy=self.combo_collision.currentData() or CollisionPolicy.AUTO_RENAME,
+            collision_policy=CollisionPolicy(
+                self.combo_collision.currentData() or CollisionPolicy.AUTO_RENAME
+            ),
             keep_original_if_larger=self.chk_keep_orig.isChecked(),
         )
 
