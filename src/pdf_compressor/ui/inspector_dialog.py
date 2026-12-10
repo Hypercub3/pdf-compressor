@@ -1000,6 +1000,12 @@ class InspectorDialog(QDialog):
         self._zoom_rerender_timer.setInterval(180)
         self._zoom_rerender_timer.timeout.connect(self._maybe_rerender_for_zoom)
 
+        self.setWindowFlags(
+            self.windowFlags()
+            | Qt.WindowType.WindowMinimizeButtonHint
+            | Qt.WindowType.WindowMaximizeButtonHint
+            | Qt.WindowType.WindowCloseButtonHint
+        )
         self.setWindowTitle(f"PDF Inspector — {Path(job.input_path).name}")
         self.resize(1280, 780)
 

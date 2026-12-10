@@ -1,1 +1,0 @@
--p -b C:\Users\Phill\AppData\Local\Temp\pdfcomp_jbig2_9hy_6d9z\out -s -r C:\Users\Phill\AppData\Local\Temp\pdfcomp_jbig2_9hy_6d9z\page_0000.png C:\Users\Phill\AppData\Local\Temp\pdfcomp_jbig2_9hy_6d9z\page_0001.png
