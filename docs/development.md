@@ -82,7 +82,7 @@ python build_exe.py --onefile
 
 ## 4. Release Packaging & Checksums
 
-When preparing a release (e.g., `releases/v1.1.2/`):
+When preparing a release (e.g., `releases/v1.1.3/`):
 
 1. Bump `__version__` in `src/pdf_compressor/__init__.py` and `version` in `pyproject.toml`.
 2. Run `python -m pytest -v` and confirm all tests pass.
@@ -90,5 +90,5 @@ When preparing a release (e.g., `releases/v1.1.2/`):
 4. Generate SHA-256 verification checksums in PowerShell:
 
 ```powershell
-Get-FileHash .\PDFCompressor-v1.1.2-win64-portable.zip, .\PDFCompressor-v1.1.2-win64.exe -Algorithm SHA256
+Get-FileHash .\PDFCompressor-v1.1.3-win64-portable.zip, .\PDFCompressor-v1.1.3-win64.exe -Algorithm SHA256
 ```

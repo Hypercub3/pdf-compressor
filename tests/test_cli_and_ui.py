@@ -27,6 +27,14 @@ from pdf_compressor.core.worker import compress_pdf
 from tests.test_core import _insert_scanned_page_with_ocr, _make_color_photo_image, _make_text_scan_image
 
 
+@pytest.fixture(autouse=True)
+def _isolate_appdata_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ensure GUI tests never read or mutate the user's real %APPDATA%\\PDFCompressor config."""
+    isolated = tmp_path / "isolated_appdata"
+    isolated.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("APPDATA", str(isolated))
+
+
 def test_cli_compress_and_analyze_mono_codec_ccitt(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     src = tmp_path / "cli_scan.pdf"
     dst = tmp_path / "cli_scan_out.pdf"
@@ -913,6 +921,62 @@ def test_pyside6_main_screen_per_file_overrides_and_inspector_scope(tmp_path: Pa
     app.processEvents()
     assert win.btn_clear_selected.isEnabled() is False
 
+    # 6. Context menu includes Open File, Open Compressed File, and Open Folder, and visually demotes
+    #    (disables with tooltips + QMenu::item:disabled QSS) any non-applicable options instead of hiding them
+    from pdf_compressor.ui.theme import DARK_QSS, LIGHT_QSS
+
+    assert "QMenu::item:disabled" in DARK_QSS and "QMenu::item:disabled:selected" in DARK_QSS
+    assert "QMenu::item:disabled" in LIGHT_QSS and "QMenu::item:disabled:selected" in LIGHT_QSS
+
+    menu_active = win.queue_widget._build_context_menu([active_job])
+    assert menu_active.toolTipsVisible() is True
+    actions_active = {a.text(): a for a in menu_active.actions() if a.text()}
+    assert "Open File" in actions_active and actions_active["Open File"].isEnabled() is True
+    assert "Open Compressed File" in actions_active and actions_active["Open Compressed File"].isEnabled() is False
+    assert actions_active["Open Compressed File"].toolTip()
+    assert "Open Folder" in actions_active and actions_active["Open Folder"].isEnabled() is True
+    # Actively compressing job disables edit/assign/reset/clear options while keeping them visible
+    assert actions_active["Assign Profile Override"].isEnabled() is False
+    assert actions_active["Edit Custom Settings in Panel"].isEnabled() is False
+    assert actions_active["Reset Selected File Override(s) to Global"].isEnabled() is False
+    assert actions_active["Clear Per-Page Overrides"].isEnabled() is False
+    assert actions_active["Clear Selected File"].isEnabled() is False
+
+    # Multi-selection keeps single-file actions visible but disabled, and dims unset override actions
+    idle_a = JobItem(input_path=str(pdf1), original_size=pdf1.stat().st_size, page_count=1)
+    idle_b = JobItem(input_path=str(pdf2), original_size=pdf2.stat().st_size, page_count=1)
+    menu_multi = win.queue_widget._build_context_menu([idle_a, idle_b])
+    actions_multi = {a.text(): a for a in menu_multi.actions() if a.text()}
+    assert actions_multi["Inspect / Compare..."].isEnabled() is False
+    assert actions_multi["Open File"].isEnabled() is False
+    assert actions_multi["Open Compressed File"].isEnabled() is False
+    assert actions_multi["Open Folder"].isEnabled() is False
+    assert actions_multi["Assign Profile Override"].isEnabled() is True
+    assert actions_multi["Edit Custom Settings in Panel"].isEnabled() is True
+    assert actions_multi["Reset Selected File Override(s) to Global"].isEnabled() is False
+    assert actions_multi["Clear Per-Page Overrides"].isEnabled() is False
+    assert actions_multi["Clear Selected Files (2)"].isEnabled() is True
+
+    # Once compressed output exists, Open Compressed File becomes enabled and emits signal
+    comp_out = tmp_path / "doc_two_compressed.pdf"
+    comp_out.write_bytes(pdf2.read_bytes())
+    active_job.output_path = str(comp_out)
+    menu_with_out = win.queue_widget._build_context_menu([active_job])
+    actions_with_out = {a.text(): a for a in menu_with_out.actions() if a.text()}
+    assert actions_with_out["Open Compressed File"].isEnabled() is True
+
+    emitted: list[tuple[str, str]] = []
+    win.queue_widget.open_input_requested.disconnect(win._open_input)
+    win.queue_widget.open_output_requested.disconnect(win._open_output)
+    win.queue_widget.reveal_requested.disconnect(win._reveal_in_explorer)
+    win.queue_widget.open_input_requested.connect(lambda jid: emitted.append(("in", jid)))
+    win.queue_widget.open_output_requested.connect(lambda jid: emitted.append(("out", jid)))
+    win.queue_widget.reveal_requested.connect(lambda jid: emitted.append(("dir", jid)))
+    actions_with_out["Open File"].trigger()
+    actions_with_out["Open Compressed File"].trigger()
+    actions_with_out["Open Folder"].trigger()
+    assert emitted == [("in", active_job.id), ("out", active_job.id), ("dir", active_job.id)]
+
     dlg.close()
     win.close()
     app.processEvents()
@@ -1102,6 +1166,233 @@ def test_stacked_bar_chart_three_bars_and_stale_estimate(tmp_path: Path) -> None
     assert dlg.chart._estimate_stale is True
 
     dlg.close()
+    app.processEvents()
+
+
+def test_preset_store_visibility_reordering_pack_and_launch_state(tmp_path: Path) -> None:
+    from pdf_compressor.core.models import (
+        CUSTOM_MANUAL_PRESET_ID,
+        PresetStore,
+        build_builtin_presets,
+    )
+
+    store = PresetStore(config_dir=tmp_path / "cfg")
+    assert store.remember_last_settings() is True
+    assert len(store.list_presets()) == len(build_builtin_presets())
+
+    # Non-destructive save_preferences preserves hidden built-ins and order
+    store.set_builtin_visible("print", False)
+    store.save_preferences({"dark_theme": False})
+    assert "print" in store.hidden_builtin_ids()
+    assert store.load_preferences()["dark_theme"] is False
+
+    # Clone & hide built-in ("Customize") places editable custom preset in same slot
+    clone = store.customize_builtin_preset("ebook")
+    assert not clone.builtin
+    assert "ebook" in store.hidden_builtin_ids()
+    vis_ids = [p.id for p in store.list_presets()]
+    assert "ebook" not in vis_ids
+    assert clone.id in vis_ids
+    assert vis_ids.index(clone.id) == 1  # lossless (0), print (hidden), clone (1)
+
+    # Reorder custom preset to the very top above all built-ins
+    new_order = [clone.id] + [pid for pid in store.preset_order() if pid != clone.id]
+    store.set_preset_order(new_order)
+    assert store.list_presets()[0].id == clone.id
+
+    # Export and re-import preset pack into a clean store
+    pack_file = tmp_path / "pack.json"
+    exported_cnt = store.export_preset_pack(pack_file)
+    assert exported_cnt == 1
+
+    store2 = PresetStore(config_dir=tmp_path / "cfg2")
+    imported = store2.import_presets(pack_file, apply_pack_layout=True)
+    assert len(imported) == 1
+    assert "ebook" in store2.hidden_builtin_ids()
+    assert store2.list_presets()[0].id == clone.id
+
+    # Hide all built-ins and delete custom preset -> zero visible presets resolves cleanly to manual mode
+    store2.set_all_builtins_hidden(True)
+    store2.delete_custom_preset(clone.id)
+    assert store2.list_presets() == []
+    pid, launch_s = store2.resolve_launch_state()
+    assert pid == CUSTOM_MANUAL_PRESET_ID
+    assert launch_s.preset_id == "custom"
+
+
+def test_pyside6_minimalist_preset_bar_manager_dialog_and_startup_persistence(tmp_path: Path) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import (
+        QApplication,
+        QCheckBox,
+        QComboBox,
+        QLineEdit,
+        QListWidget,
+        QPlainTextEdit,
+        QPushButton,
+        QWidget,
+    )
+
+    from pdf_compressor.core.models import CUSTOM_MANUAL_PRESET_ID, PresetStore
+    from pdf_compressor.ui.main_window import MainWindow
+    from pdf_compressor.ui.settings_panel import PresetManagerDialog
+    from pdf_compressor.ui.theme import apply_theme
+    from pdf_compressor.ui.tooltips import TOOLTIP_PERSIST_MS
+
+    app = QApplication.instance() or QApplication([])
+    assert isinstance(app, QApplication)
+    apply_theme(app, dark=True)
+    store = PresetStore(config_dir=tmp_path / "gui_cfg")
+    win = MainWindow(preset_store=store)
+    win.show()
+    app.processEvents()
+    sp = win.settings_panel
+
+    # Enqueue a PDF and assign "Print / Prepress" override before hiding built-ins
+    pdf_path = tmp_path / "override_check.pdf"
+    doc = fitz.open()
+    page = doc.new_page(width=300, height=400)
+    page.insert_text((30, 50), "Preset Manager Queue Sync Test")
+    doc.save(str(pdf_path))
+    doc.close()
+    win._enqueue_paths([str(pdf_path)])
+    job = win.queue_widget.jobs()[0]
+    win._on_row_override_preset_changed(job.id, "print")
+    assert win.queue_widget.get_job(job.id).override_label == "Print / Prepress"
+
+    # 1. Dirty tracking: tweaking quality marks preset modified, reveals Revert, and reverts cleanly
+    assert sp.is_preset_dirty() is False
+    assert sp.btn_revert_preset.isHidden() is True
+    assert sp.btn_save_preset.text() == "Save…"
+    orig_q = sp.slider_quality.value()
+    sp.slider_quality.setValue(44)
+    app.processEvents()
+    assert sp.is_preset_dirty() is True
+    assert sp.btn_revert_preset.isHidden() is False
+    assert "•" in sp.combo_preset.currentText()
+
+    sp.btn_revert_preset.click()
+    app.processEvents()
+    assert sp.is_preset_dirty() is False
+    assert sp.slider_quality.value() == orig_q
+    assert sp.btn_revert_preset.isHidden() is True
+
+    # 2. Customize built-in (clone & hide) via quick menu action, then test primary Update mode
+    sp.select_preset_by_id("ebook")
+    sp._customize_current_builtin()
+    app.processEvents()
+    cur_custom = sp.current_preset()
+    assert cur_custom is not None and not cur_custom.builtin
+    assert "ebook" in store.hidden_builtin_ids()
+
+    sp.slider_quality.setValue(61)
+    app.processEvents()
+    assert sp.is_preset_dirty() is True
+    assert sp.btn_save_preset.text() == "Update"
+    assert sp.btn_save_preset.height() >= sp.btn_save_preset.sizeHint().height()
+    sp.btn_save_preset.click()  # Updates active custom preset in place
+    app.processEvents()
+    assert sp.is_preset_dirty() is False
+    assert sp.btn_save_preset.text() == "Save…"
+    assert sp.current_preset().settings.images.quality == 61
+
+    # 3. PresetManagerDialog tooltip coverage, reordering custom to top, inline rename, and hiding all built-ins
+    mgr = PresetManagerDialog(
+        store,
+        sp,
+        initial_select_id=cur_custom.id,
+        current_settings_provider=sp.collect_settings,
+        on_changed=lambda pref_id: (
+            sp._populate_preset_combo(select_id=pref_id or sp.selected_preset_id()),
+            sp.presets_changed.emit(),
+            sp._refresh_preset_header_state(),
+        ),
+    )
+    for widget in mgr.findChildren(QWidget):
+        if isinstance(widget, (QPushButton, QCheckBox, QLineEdit, QPlainTextEdit, QListWidget)):
+            tip = widget.toolTip()
+            assert tip and "<qt>" in tip, f"PresetManagerDialog widget missing rich tooltip: {widget}"
+            assert widget.toolTipDuration() == TOOLTIP_PERSIST_MS
+
+    mgr.show()
+    app.processEvents()
+    for btn in mgr.findChildren(QPushButton):
+        if btn.isVisible():
+            assert btn.height() >= btn.sizeHint().height(), (
+                f"Clipped button {btn.text()!r}: height={btn.height()} < sizeHint={btn.sizeHint().height()}"
+            )
+    # Also check Built-in detail page buttons are unclipped
+    mgr.list_widget.setCurrentRow(0)
+    app.processEvents()
+    for btn in mgr.findChildren(QPushButton):
+        if btn.isVisible():
+            assert btn.height() >= btn.sizeHint().height(), (
+                f"Clipped button {btn.text()!r}: height={btn.height()} < sizeHint={btn.sizeHint().height()}"
+            )
+    # Restore selection back to custom preset
+    for i in range(mgr.list_widget.count()):
+        if mgr.list_widget.item(i).data(Qt.ItemDataRole.UserRole) == cur_custom.id:
+            mgr.list_widget.setCurrentRow(i)
+            break
+    app.processEvents()
+
+    # Rename custom preset inline and move it to row 0 (above all built-ins)
+    mgr.edit_custom_name.setText("My Studio Profile")
+    mgr.edit_custom_desc.setPlainText("Custom high-efficiency studio profile.")
+    mgr.btn_apply_meta.click()
+    while mgr.list_widget.currentRow() > 0:
+        mgr.btn_move_up.click()
+    app.processEvents()
+    assert sp.presets()[0].name == "My Studio Profile"
+
+    # Hide all built-ins -> custom preset omits "(Custom)" suffix in SettingsPanel & Queue Override combo
+    mgr.btn_toggle_builtins.click()
+    app.processEvents()
+    assert all(not p.builtin for p in sp.presets())
+    assert "(Custom)" not in sp.combo_preset.itemText(0)
+
+    q_wrap = win.queue_widget.table.cellWidget(0, win.queue_widget.COL_OVERRIDE)
+    q_combo = q_wrap.findChild(QComboBox)
+    assert q_combo is not None
+    # Row 0 previously had hidden "Print / Prepress" -> preserved as "Custom (Print / Prepress)"
+    assert q_combo.currentText() == "Custom (Print / Prepress)"
+    assert any(q_combo.itemText(i) == "My Studio Profile" for i in range(q_combo.count()))
+
+    # Hide/remove the remaining custom preset -> zero-preset manual "Custom Settings" mode preserves tab values
+    store.delete_custom_preset(cur_custom.id)
+    sp._reload_presets(select_id=None, load_selected=False)
+    app.processEvents()
+    assert sp.presets() == []
+    assert sp.selected_preset_id() == CUSTOM_MANUAL_PRESET_ID
+    assert sp.combo_preset.itemText(0) == "Custom Settings"
+    sp.spin_color_dpi.setValue(222)
+    sp.slider_quality.setValue(77)
+    sp.edit_suffix.setText("_temporary_suffix")  # Output tab setting (must NOT persist per spec)
+    app.processEvents()
+
+    mgr.close()
+    win.close()  # Saves last session settings into preferences.json
+    app.processEvents()
+
+    # 4. Re-launching MainWindow restores exact manual settings, while Output suffix resets to default
+    win2 = MainWindow(preset_store=store)
+    sp2 = win2.settings_panel
+    assert sp2.selected_preset_id() == CUSTOM_MANUAL_PRESET_ID
+    assert sp2.spin_color_dpi.value() == 222
+    assert sp2.slider_quality.value() == 77
+    assert sp2.edit_suffix.text() == "_compressed"
+    win2.close()
+    app.processEvents()
+
+    # 5. Turning off remember_last_settings boots cleanly into pinned Startup Default (★)
+    store.reset_order_and_visibility()
+    store.set_startup_preset_id("web")
+    store.set_remember_last_settings(False)
+    win3 = MainWindow(preset_store=store)
+    assert win3.settings_panel.selected_preset_id() == "web"
+    assert win3.settings_panel.spin_color_dpi.value() == 100
+    win3.close()
     app.processEvents()
 
 

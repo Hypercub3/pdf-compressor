@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QSize, Qt, Signal
-from PySide6.QtGui import QValidator
+from PySide6.QtCore import QEvent, QObject, QPoint, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QValidator
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QAbstractSpinBox,
     QButtonGroup,
     QCheckBox,
@@ -23,6 +25,9 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -31,12 +36,15 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSlider,
     QSpinBox,
+    QStackedWidget,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from pdf_compressor.core.models import (
+    CUSTOM_MANUAL_PRESET_ID,
+    DEFAULT_STARTUP_PRESET_ID,
     BinarizeMethod,
     CollisionPolicy,
     ColorConversion,
@@ -76,6 +84,7 @@ from pdf_compressor.ui.tooltips import (
     SETTINGS_TOOLTIPS,
     TOOLTIP_PERSIST_MS,
     append_tooltip_note,
+    build_manual_custom_settings_tooltip,
     build_preset_tooltip,
     format_tooltip,
     set_combo_item_tooltips,
@@ -228,6 +237,549 @@ def _make_combo_compact(combo: QComboBox, min_chars: int = 10) -> None:
             view.setMinimumWidth(max_w + 36)
 
 
+def format_preset_dropdown_label(
+    preset: Preset,
+    *,
+    any_builtins_visible: bool,
+    startup_default_id: str = "",
+    dirty: bool = False,
+) -> str:
+    """Format a preset's dropdown label, omitting `(Custom)` when all built-ins are hidden."""
+    base = (
+        preset.name
+        if (preset.builtin or not any_builtins_visible)
+        else f"{preset.name} (Custom)"
+    )
+    if startup_default_id and preset.id == startup_default_id:
+        base = f"★ {base}"
+    if dirty:
+        base = f"{base}  •"
+    return base
+
+
+class PresetManagerDialog(QDialog):
+    """Modal dialog to reorder, hide/show, customize, edit, and bulk import/export compression presets."""
+
+    def __init__(
+        self,
+        preset_store: PresetStore,
+        parent: QWidget | None = None,
+        *,
+        initial_select_id: str | None = None,
+        current_settings_provider: Callable[[], CompressionSettings] | None = None,
+        on_changed: Callable[[str | None], None] | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.preset_store = preset_store
+        self._current_settings_provider = current_settings_provider
+        self._on_changed = on_changed
+        self._rebuilding_list = False
+        self._all_presets: list[Preset] = []
+
+        self.setWindowTitle("Manage Compression Presets")
+        self.setSizeGripEnabled(True)
+        self.setMinimumSize(580, 420)
+        self.resize(680, 480)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(10)
+
+        subtitle = QLabel(
+            "Drag rows or use ↑/↓ to reorder presets (custom presets can sit above built-ins). "
+            "Uncheck built-in presets to hide them from dropdowns."
+        )
+        subtitle.setObjectName("MutedLabel")
+        subtitle.setWordWrap(True)
+        root.addWidget(subtitle)
+
+        # ---- Top Toolbar ----
+        toolbar = QHBoxLayout()
+        toolbar.setSpacing(6)
+
+        self.btn_move_up = QPushButton("↑ Up")
+        self.btn_move_up.setObjectName("ActionBtn")
+        self.btn_move_up.setFixedHeight(26)
+        set_tooltip(self.btn_move_up, SETTINGS_TOOLTIPS["mgr_move_up"])
+        self.btn_move_up.clicked.connect(lambda: self._move_selected(-1))
+
+        self.btn_move_down = QPushButton("↓ Down")
+        self.btn_move_down.setObjectName("ActionBtn")
+        self.btn_move_down.setFixedHeight(26)
+        set_tooltip(self.btn_move_down, SETTINGS_TOOLTIPS["mgr_move_down"])
+        self.btn_move_down.clicked.connect(lambda: self._move_selected(1))
+
+        self.btn_toggle_builtins = QPushButton("Hide All Built-ins")
+        self.btn_toggle_builtins.setObjectName("ActionBtn")
+        self.btn_toggle_builtins.setFixedHeight(26)
+        set_tooltip(self.btn_toggle_builtins, SETTINGS_TOOLTIPS["mgr_toggle_builtins"])
+        self.btn_toggle_builtins.clicked.connect(self._toggle_all_builtins)
+
+        self.btn_reset_order = QPushButton("Reset Order && Visibility")
+        self.btn_reset_order.setObjectName("ActionBtn")
+        self.btn_reset_order.setFixedHeight(26)
+        set_tooltip(self.btn_reset_order, SETTINGS_TOOLTIPS["mgr_reset_order"])
+        self.btn_reset_order.clicked.connect(self._reset_order_and_visibility)
+
+        self.btn_import = QPushButton("Import…")
+        self.btn_import.setObjectName("ActionBtn")
+        self.btn_import.setFixedHeight(26)
+        set_tooltip(self.btn_import, SETTINGS_TOOLTIPS["mgr_import"])
+        self.btn_import.clicked.connect(self._import_presets_dialog)
+
+        self.btn_export_pack = QPushButton("Export Pack…")
+        self.btn_export_pack.setObjectName("ActionBtn")
+        self.btn_export_pack.setFixedHeight(26)
+        set_tooltip(self.btn_export_pack, SETTINGS_TOOLTIPS["mgr_export_pack"])
+        self.btn_export_pack.clicked.connect(self._export_pack_dialog)
+
+        toolbar.addWidget(self.btn_move_up)
+        toolbar.addWidget(self.btn_move_down)
+        toolbar.addSpacing(4)
+        toolbar.addWidget(self.btn_toggle_builtins)
+        toolbar.addWidget(self.btn_reset_order)
+        toolbar.addStretch()
+        toolbar.addWidget(self.btn_import)
+        toolbar.addWidget(self.btn_export_pack)
+        root.addLayout(toolbar)
+
+        # ---- Master-Detail Body ----
+        body = QHBoxLayout()
+        body.setSpacing(10)
+
+        self.list_widget = QListWidget()
+        self.list_widget.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.list_widget.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.list_widget.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.list_widget.setToolTipDuration(TOOLTIP_PERSIST_MS)
+        if self.list_widget.viewport() is not None:
+            self.list_widget.viewport().setToolTipDuration(TOOLTIP_PERSIST_MS)
+        set_tooltip(self.list_widget, SETTINGS_TOOLTIPS["mgr_list"])
+        self.list_widget.currentRowChanged.connect(self._on_selection_changed)
+        self.list_widget.itemChanged.connect(self._on_item_checked)
+        self.list_widget.model().rowsMoved.connect(self._on_rows_moved)
+        body.addWidget(self.list_widget, stretch=6)
+
+        # Right Detail / Editor Pane
+        self.detail_box = QGroupBox("Preset Details")
+        detail_lay = QVBoxLayout(self.detail_box)
+        detail_lay.setSpacing(8)
+
+        self.btn_set_startup = QPushButton("★ Set as Startup Default")
+        self.btn_set_startup.setObjectName("ActionBtn")
+        self.btn_set_startup.setFixedHeight(26)
+        set_tooltip(self.btn_set_startup, SETTINGS_TOOLTIPS["mgr_set_startup"])
+        self.btn_set_startup.clicked.connect(self._set_selected_as_startup)
+        detail_lay.addWidget(self.btn_set_startup)
+
+        self.detail_stack = QStackedWidget()
+        self.detail_stack.setObjectName("TransparentContainer")
+
+        # Page 0: Built-in Preset Inspector
+        page_builtin = QWidget()
+        page_builtin.setObjectName("TransparentContainer")
+        pb_lay = QVBoxLayout(page_builtin)
+        pb_lay.setContentsMargins(0, 0, 0, 0)
+        pb_lay.setSpacing(8)
+
+        self.lbl_builtin_title = QLabel("")
+        self.lbl_builtin_title.setWordWrap(True)
+        self.lbl_builtin_title.setStyleSheet("font-weight: 600;")
+        pb_lay.addWidget(self.lbl_builtin_title)
+
+        self.lbl_builtin_desc = QLabel("")
+        self.lbl_builtin_desc.setObjectName("MutedLabel")
+        self.lbl_builtin_desc.setWordWrap(True)
+        pb_lay.addWidget(self.lbl_builtin_desc)
+
+        self.lbl_builtin_status = QLabel("")
+        self.lbl_builtin_status.setObjectName("MutedLabel")
+        pb_lay.addWidget(self.lbl_builtin_status)
+        pb_lay.addStretch()
+
+        self.btn_customize_builtin = QPushButton("Customize (Clone && Hide)")
+        self.btn_customize_builtin.setObjectName("PrimaryActionBtn")
+        self.btn_customize_builtin.setFixedHeight(28)
+        set_tooltip(self.btn_customize_builtin, SETTINGS_TOOLTIPS["mgr_customize_builtin"])
+        self.btn_customize_builtin.clicked.connect(self._customize_selected_builtin)
+        pb_lay.addWidget(self.btn_customize_builtin)
+
+        pb_btns = QHBoxLayout()
+        pb_btns.setSpacing(6)
+        self.btn_toggle_single_vis = QPushButton("Hide Built-in")
+        self.btn_toggle_single_vis.setObjectName("ActionBtn")
+        self.btn_toggle_single_vis.setFixedHeight(28)
+        set_tooltip(self.btn_toggle_single_vis, SETTINGS_TOOLTIPS["mgr_toggle_single_vis"])
+        self.btn_toggle_single_vis.clicked.connect(self._toggle_selected_builtin_visibility)
+
+        self.btn_dup_builtin = QPushButton("Duplicate")
+        self.btn_dup_builtin.setObjectName("ActionBtn")
+        self.btn_dup_builtin.setFixedHeight(28)
+        set_tooltip(self.btn_dup_builtin, SETTINGS_TOOLTIPS["btn_dup_preset"])
+        self.btn_dup_builtin.clicked.connect(self._duplicate_selected)
+
+        pb_btns.addWidget(self.btn_toggle_single_vis)
+        pb_btns.addWidget(self.btn_dup_builtin)
+        pb_lay.addLayout(pb_btns)
+
+        # Page 1: Custom Preset Inline Editor
+        page_custom = QWidget()
+        page_custom.setObjectName("TransparentContainer")
+        pc_lay = QVBoxLayout(page_custom)
+        pc_lay.setContentsMargins(0, 0, 0, 0)
+        pc_lay.setSpacing(6)
+
+        lbl_name = QLabel("Preset Name:")
+        lbl_name.setObjectName("MutedLabel")
+        self.edit_custom_name = QLineEdit()
+        set_tooltip(self.edit_custom_name, SETTINGS_TOOLTIPS["mgr_edit_name"])
+
+        lbl_desc = QLabel("Description / Tooltip Notes:")
+        lbl_desc.setObjectName("MutedLabel")
+        self.edit_custom_desc = QPlainTextEdit()
+        self.edit_custom_desc.setMinimumHeight(76)
+        set_tooltip(self.edit_custom_desc, SETTINGS_TOOLTIPS["mgr_edit_desc"])
+
+        pc_lay.addWidget(lbl_name)
+        pc_lay.addWidget(self.edit_custom_name)
+        pc_lay.addWidget(lbl_desc)
+        pc_lay.addWidget(self.edit_custom_desc, stretch=1)
+
+        pc_btns = QHBoxLayout()
+        pc_btns.setSpacing(6)
+        self.btn_apply_meta = QPushButton("Apply Name && Notes")
+        self.btn_apply_meta.setObjectName("PrimaryActionBtn")
+        self.btn_apply_meta.setFixedHeight(28)
+        set_tooltip(self.btn_apply_meta, SETTINGS_TOOLTIPS["mgr_apply_meta"])
+        self.btn_apply_meta.clicked.connect(self._apply_custom_metadata)
+
+        self.btn_dup_custom = QPushButton("Duplicate")
+        self.btn_dup_custom.setObjectName("ActionBtn")
+        self.btn_dup_custom.setFixedHeight(28)
+        set_tooltip(self.btn_dup_custom, SETTINGS_TOOLTIPS["btn_dup_preset"])
+        self.btn_dup_custom.clicked.connect(self._duplicate_selected)
+
+        pc_btns.addWidget(self.btn_apply_meta, stretch=1)
+        pc_btns.addWidget(self.btn_dup_custom)
+        pc_lay.addLayout(pc_btns)
+
+        self.btn_delete_custom = QPushButton("Delete Custom Preset")
+        self.btn_delete_custom.setObjectName("DangerActionBtn")
+        self.btn_delete_custom.setFixedHeight(28)
+        set_tooltip(self.btn_delete_custom, SETTINGS_TOOLTIPS["btn_del_preset"])
+        self.btn_delete_custom.clicked.connect(self._delete_selected_custom)
+        pc_lay.addWidget(self.btn_delete_custom)
+
+        self.detail_stack.addWidget(page_builtin)
+        self.detail_stack.addWidget(page_custom)
+        detail_lay.addWidget(self.detail_stack, stretch=1)
+        body.addWidget(self.detail_box, stretch=5)
+        root.addLayout(body, stretch=1)
+
+        # ---- Footer: Startup Preference & Done ----
+        footer = QHBoxLayout()
+        footer.setSpacing(10)
+        self.chk_remember_last = QCheckBox(
+            "Remember last active preset && manual tweaks on launch"
+        )
+        self.chk_remember_last.setChecked(self.preset_store.remember_last_settings())
+        set_tooltip(self.chk_remember_last, SETTINGS_TOOLTIPS["mgr_remember_last"])
+        self.chk_remember_last.toggled.connect(self._on_remember_last_toggled)
+
+        self.btn_done = QPushButton("Done")
+        self.btn_done.setObjectName("PrimaryButton")
+        self.btn_done.setMinimumWidth(84)
+        set_tooltip(self.btn_done, SETTINGS_TOOLTIPS["mgr_done"])
+        self.btn_done.clicked.connect(self.accept)
+
+        footer.addWidget(self.chk_remember_last, stretch=1)
+        footer.addWidget(self.btn_done)
+        root.addLayout(footer)
+
+        self.refresh_list(select_id=initial_select_id)
+
+    def _notify_changed(self, select_id: str | None = None) -> None:
+        if self._on_changed is not None:
+            self._on_changed(select_id)
+
+    def selected_preset(self) -> Preset | None:
+        item = self.list_widget.currentItem()
+        if item is None:
+            return None
+        pid = str(item.data(Qt.ItemDataRole.UserRole) or "")
+        for p in self._all_presets:
+            if p.id == pid:
+                return p
+        return None
+
+    def refresh_list(self, *, select_id: str | None = None) -> None:
+        target_id = select_id
+        if not target_id:
+            cur = self.selected_preset()
+            target_id = cur.id if cur is not None else ""
+
+        self._all_presets = self.preset_store.list_presets(include_hidden=True)
+        hidden = self.preset_store.hidden_builtin_ids()
+        startup_id = self.preset_store.startup_preset_id()
+
+        self._rebuilding_list = True
+        try:
+            self.list_widget.clear()
+            sel_row = 0
+            for idx, p in enumerate(self._all_presets):
+                is_visible = not (p.builtin and p.id in hidden)
+                tag = "[Built-in]" if p.builtin else "[Custom]"
+                star = "★ " if p.id == startup_id else ""
+                item = QListWidgetItem(f"{star}{p.name}  {tag}")
+                item.setData(Qt.ItemDataRole.UserRole, p.id)
+                item.setToolTip(build_preset_tooltip(p))
+
+                flags = (
+                    Qt.ItemFlag.ItemIsEnabled
+                    | Qt.ItemFlag.ItemIsSelectable
+                    | Qt.ItemFlag.ItemIsDragEnabled
+                )
+                if p.builtin:
+                    flags |= Qt.ItemFlag.ItemIsUserCheckable
+                item.setFlags(flags)
+                item.setCheckState(
+                    Qt.CheckState.Checked if is_visible else Qt.CheckState.Unchecked
+                )
+                if not is_visible:
+                    item.setForeground(QColor("#64748B"))
+
+                self.list_widget.addItem(item)
+                if target_id and p.id == target_id:
+                    sel_row = idx
+
+            if self.list_widget.count() > 0:
+                self.list_widget.setCurrentRow(sel_row)
+        finally:
+            self._rebuilding_list = False
+
+        any_vis_builtins = any(
+            p.builtin and p.id not in hidden for p in self._all_presets
+        )
+        self.btn_toggle_builtins.setText(
+            "Hide All Built-ins" if any_vis_builtins else "Show All Built-ins"
+        )
+        self._sync_detail_pane()
+
+    def _sync_detail_pane(self) -> None:
+        row = self.list_widget.currentRow()
+        count = self.list_widget.count()
+        self.btn_move_up.setEnabled(row > 0)
+        self.btn_move_down.setEnabled(0 <= row < count - 1)
+
+        preset = self.selected_preset()
+        if preset is None:
+            self.detail_box.setEnabled(False)
+            return
+        self.detail_box.setEnabled(True)
+
+        is_startup = preset.id == self.preset_store.startup_preset_id()
+        self.btn_set_startup.setEnabled(not is_startup)
+        self.btn_set_startup.setText(
+            "★ Startup Default" if is_startup else "★ Set as Startup Default"
+        )
+
+        if preset.builtin:
+            self.detail_box.setTitle("Built-in Preset (Read-Only)")
+            self.detail_stack.setCurrentIndex(0)
+            self.lbl_builtin_title.setText(preset.name)
+            self.lbl_builtin_desc.setText(preset.description)
+            hidden = preset.id in self.preset_store.hidden_builtin_ids()
+            self.lbl_builtin_status.setText(
+                "Visibility: Hidden from dropdowns"
+                if hidden
+                else "Visibility: Shown in dropdowns"
+            )
+            self.btn_toggle_single_vis.setText(
+                "Show Built-in" if hidden else "Hide Built-in"
+            )
+        else:
+            self.detail_box.setTitle("Edit Custom Preset")
+            self.detail_stack.setCurrentIndex(1)
+            self.edit_custom_name.setText(preset.name)
+            self.edit_custom_desc.setPlainText(preset.description)
+
+    def _on_selection_changed(self, _row: int) -> None:
+        if not self._rebuilding_list:
+            self._sync_detail_pane()
+
+    def _on_item_checked(self, item: QListWidgetItem) -> None:
+        if self._rebuilding_list:
+            return
+        pid = str(item.data(Qt.ItemDataRole.UserRole) or "")
+        preset = next((p for p in self._all_presets if p.id == pid), None)
+        if preset is None or not preset.builtin:
+            return
+        visible = item.checkState() == Qt.CheckState.Checked
+        self.preset_store.set_builtin_visible(pid, visible)
+        self.refresh_list(select_id=pid)
+        self._notify_changed(pid if visible else None)
+
+    def _persist_current_list_order(self) -> None:
+        ordered_ids: list[str] = []
+        for i in range(self.list_widget.count()):
+            it = self.list_widget.item(i)
+            if it is not None:
+                ordered_ids.append(str(it.data(Qt.ItemDataRole.UserRole) or ""))
+        self.preset_store.set_preset_order(ordered_ids)
+
+    def _on_rows_moved(self, *_args: object) -> None:
+        if self._rebuilding_list:
+            return
+        cur = self.selected_preset()
+        cur_id = cur.id if cur is not None else None
+        self._persist_current_list_order()
+        self.refresh_list(select_id=cur_id)
+        self._notify_changed(None)
+
+    def _move_selected(self, delta: int) -> None:
+        row = self.list_widget.currentRow()
+        target = row + delta
+        if row < 0 or target < 0 or target >= self.list_widget.count():
+            return
+        cur = self.selected_preset()
+        if cur is None:
+            return
+        ids = [p.id for p in self._all_presets]
+        ids[row], ids[target] = ids[target], ids[row]
+        self.preset_store.set_preset_order(ids)
+        self.refresh_list(select_id=cur.id)
+        self._notify_changed(None)
+
+    def _toggle_all_builtins(self) -> None:
+        any_vis = self.preset_store.any_builtins_visible()
+        self.preset_store.set_all_builtins_hidden(any_vis)
+        cur = self.selected_preset()
+        self.refresh_list(select_id=cur.id if cur is not None else None)
+        self._notify_changed(None)
+
+    def _reset_order_and_visibility(self) -> None:
+        self.preset_store.reset_order_and_visibility()
+        cur = self.selected_preset()
+        self.refresh_list(select_id=cur.id if cur is not None else DEFAULT_STARTUP_PRESET_ID)
+        self._notify_changed(None)
+
+    def _set_selected_as_startup(self) -> None:
+        preset = self.selected_preset()
+        if preset is None:
+            return
+        if preset.builtin:
+            self.preset_store.set_builtin_visible(preset.id, True)
+        self.preset_store.set_startup_preset_id(preset.id)
+        self.refresh_list(select_id=preset.id)
+        self._notify_changed(None)
+
+    def _toggle_selected_builtin_visibility(self) -> None:
+        preset = self.selected_preset()
+        if preset is None or not preset.builtin:
+            return
+        currently_hidden = preset.id in self.preset_store.hidden_builtin_ids()
+        new_vis = currently_hidden
+        self.preset_store.set_builtin_visible(preset.id, new_vis)
+        self.refresh_list(select_id=preset.id)
+        self._notify_changed(preset.id if new_vis else None)
+
+    def _customize_selected_builtin(self) -> None:
+        preset = self.selected_preset()
+        if preset is None or not preset.builtin:
+            return
+        clone = self.preset_store.customize_builtin_preset(preset.id)
+        self.refresh_list(select_id=clone.id)
+        self._notify_changed(clone.id)
+
+    def _duplicate_selected(self) -> None:
+        preset = self.selected_preset()
+        if preset is None:
+            return
+        pid = f"custom-{uuid.uuid4().hex[:8]}"
+        cloned_settings = preset.settings.clone()
+        cloned_settings.preset_id = pid
+        dup = Preset(
+            id=pid,
+            name=f"{preset.name} Copy",
+            description=preset.description,
+            builtin=False,
+            settings=cloned_settings,
+        )
+        self.preset_store.upsert_custom_preset(dup, insert_after_id=preset.id)
+        self.refresh_list(select_id=pid)
+        self._notify_changed(pid)
+
+    def _apply_custom_metadata(self) -> None:
+        preset = self.selected_preset()
+        if preset is None or preset.builtin:
+            return
+        new_name = self.edit_custom_name.text().strip()
+        if not new_name:
+            QMessageBox.warning(self, "Invalid Name", "Preset name cannot be empty.")
+            return
+        new_desc = self.edit_custom_desc.toPlainText().strip()
+        updated = Preset(
+            id=preset.id,
+            name=new_name,
+            description=new_desc or "User-defined custom compression preset.",
+            builtin=False,
+            settings=preset.settings.clone(),
+        )
+        self.preset_store.upsert_custom_preset(updated)
+        self.refresh_list(select_id=preset.id)
+        self._notify_changed(preset.id)
+
+    def _delete_selected_custom(self) -> None:
+        preset = self.selected_preset()
+        if preset is None or preset.builtin:
+            return
+        ans = QMessageBox.question(
+            self,
+            "Delete Custom Preset",
+            f"Delete custom preset '{preset.name}'?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        self.preset_store.delete_custom_preset(preset.id)
+        self.refresh_list()
+        self._notify_changed(None)
+
+    def _import_presets_dialog(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Import Preset or Pack JSON", "", "JSON Files (*.json)"
+        )
+        if not path:
+            return
+        try:
+            imported = self.preset_store.import_presets(Path(path), apply_pack_layout=True)
+            last_id = imported[-1].id
+            self.refresh_list(select_id=last_id)
+            self._notify_changed(last_id)
+        except Exception as exc:
+            QMessageBox.warning(self, "Import Failed", f"Could not load preset JSON:\n{exc}")
+
+    def _export_pack_dialog(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Custom Preset Pack JSON",
+            "pdf_compressor_presets_pack.json",
+            "JSON Files (*.json)",
+        )
+        if not path:
+            return
+        try:
+            self.preset_store.export_preset_pack(Path(path))
+        except Exception as exc:
+            QMessageBox.warning(self, "Export Failed", str(exc))
+
+    def _on_remember_last_toggled(self, checked: bool) -> None:
+        self.preset_store.set_remember_last_settings(checked)
+        if checked and self._current_settings_provider is not None:
+            cur_s = self._current_settings_provider()
+            self.preset_store.save_last_session_settings(cur_s, cur_s.preset_id)
+
+
 class SettingsPanel(QWidget):
     """Granular compression settings panel with Presets, Target File Size, 1-Bit/JBIG2/CCITT, and Tools."""
 
@@ -353,12 +905,13 @@ class SettingsPanel(QWidget):
         self.override_accent_line.setVisible(False)
         body_lay.addWidget(self.override_accent_line)
 
-        # ---- Preset & Mode Card ----
+        # ---- Preset & Mode Card (Minimalist Single-Row Bar + ⋯ Menu) ----
         preset_box = QGroupBox("Preset && Compression Mode")
         p_lay = QVBoxLayout(preset_box)
         p_lay.setSpacing(6)
 
         row_preset = QHBoxLayout()
+        row_preset.setSpacing(5)
         self.combo_preset = QComboBox()
         self.combo_preset.currentIndexChanged.connect(self._on_preset_selected)
         set_tooltip(self.combo_preset, SETTINGS_TOOLTIPS["combo_preset"])
@@ -367,51 +920,37 @@ class SettingsPanel(QWidget):
             if self.combo_preset.view().viewport() is not None:
                 self.combo_preset.view().viewport().setToolTipDuration(TOOLTIP_PERSIST_MS)
         row_preset.addWidget(self.combo_preset, stretch=1)
+
+        self.btn_save_preset = QPushButton("Save…")
+        self.btn_save_preset.setObjectName("ActionBtn")
+        self.btn_save_preset.setFixedHeight(26)
+        set_tooltip(self.btn_save_preset, SETTINGS_TOOLTIPS["btn_save_preset"])
+        self.btn_save_preset.clicked.connect(self._on_primary_save_or_update_clicked)
+        row_preset.addWidget(self.btn_save_preset)
+
+        self.btn_preset_menu = QPushButton("⋯")
+        self.btn_preset_menu.setObjectName("IconBtn")
+        self.btn_preset_menu.setFixedSize(28, 26)
+        set_tooltip(self.btn_preset_menu, SETTINGS_TOOLTIPS["btn_preset_menu"])
+        self.btn_preset_menu.clicked.connect(self._show_preset_quick_menu)
+        row_preset.addWidget(self.btn_preset_menu)
         p_lay.addLayout(row_preset)
 
+        desc_row = QHBoxLayout()
+        desc_row.setSpacing(6)
         self.lbl_preset_desc = QLabel("")
         self.lbl_preset_desc.setWordWrap(True)
         self.lbl_preset_desc.setObjectName("MutedLabel")
-        p_lay.addWidget(self.lbl_preset_desc)
+        desc_row.addWidget(self.lbl_preset_desc, stretch=1)
 
-        btn_row = QHBoxLayout()
-        self.btn_save_preset = QPushButton("Save")
-        self.btn_update_preset = QPushButton("Update")
-        self.btn_dup_preset = QPushButton("Duplicate")
-        self.btn_del_preset = QPushButton("Delete")
-        self.btn_imp_preset = QPushButton("Import")
-        self.btn_exp_preset = QPushButton("Export")
-        set_tooltip(self.btn_save_preset, SETTINGS_TOOLTIPS["btn_save_preset"])
-        set_tooltip(self.btn_update_preset, SETTINGS_TOOLTIPS["btn_update_preset"])
-        set_tooltip(self.btn_dup_preset, SETTINGS_TOOLTIPS["btn_dup_preset"])
-        set_tooltip(self.btn_del_preset, SETTINGS_TOOLTIPS["btn_del_preset"])
-        set_tooltip(self.btn_imp_preset, SETTINGS_TOOLTIPS["btn_imp_preset"])
-        set_tooltip(self.btn_exp_preset, SETTINGS_TOOLTIPS["btn_exp_preset"])
-        for b in (
-            self.btn_save_preset,
-            self.btn_update_preset,
-            self.btn_dup_preset,
-            self.btn_del_preset,
-        ):
-            b.setObjectName("ActionBtn")
-            b.setFixedHeight(26)
-            btn_row.addWidget(b)
-        btn_row.addSpacing(8)
-        for b in (
-            self.btn_imp_preset,
-            self.btn_exp_preset,
-        ):
-            b.setObjectName("ActionBtn")
-            b.setFixedHeight(26)
-            btn_row.addWidget(b)
-        p_lay.addLayout(btn_row)
-
-        self.btn_save_preset.clicked.connect(self._save_custom_preset)
-        self.btn_update_preset.clicked.connect(self._update_custom_preset)
-        self.btn_dup_preset.clicked.connect(self._duplicate_preset)
-        self.btn_del_preset.clicked.connect(self._delete_preset)
-        self.btn_imp_preset.clicked.connect(self._import_preset)
-        self.btn_exp_preset.clicked.connect(self._export_preset)
+        self.btn_revert_preset = QPushButton("Revert")
+        self.btn_revert_preset.setObjectName("ActionBtn")
+        self.btn_revert_preset.setFixedHeight(22)
+        self.btn_revert_preset.setVisible(False)
+        set_tooltip(self.btn_revert_preset, SETTINGS_TOOLTIPS["btn_revert_preset"])
+        self.btn_revert_preset.clicked.connect(self._revert_to_current_preset)
+        desc_row.addWidget(self.btn_revert_preset, alignment=Qt.AlignmentFlag.AlignTop)
+        p_lay.addLayout(desc_row)
 
         # Compression Engine (top-level pipeline switch promoted from Structure tab)
         engine_form = QFormLayout()
@@ -511,7 +1050,10 @@ class SettingsPanel(QWidget):
         )
 
         self._connect_live_change_signals()
-        self._reload_presets(select_id="acrobat-max")
+        launch_pid, launch_settings = self.preset_store.resolve_launch_state()
+        self._reload_presets(select_id=launch_pid, load_selected=False)
+        self.load_settings(launch_settings)
+        self._refresh_preset_header_state()
         if self._include_output_tools:
             self.refresh_tool_status()
 
@@ -1167,6 +1709,7 @@ class SettingsPanel(QWidget):
 
     def _emit_settings_changed(self, *_args: object) -> None:
         if not self._loading:
+            self._refresh_preset_header_state()
             self.settings_changed.emit()
 
     def _install_unified_wheel_guard(self) -> None:
@@ -1260,37 +1803,20 @@ class SettingsPanel(QWidget):
 
     def sync_presets_from_store(self) -> None:
         """Refresh preset dropdown choices from `PresetStore` without overwriting current widget values."""
-        cur_id = self.combo_preset.currentData()
-        self._presets = self.preset_store.list_presets()
-        self.combo_preset.blockSignals(True)
-        try:
-            self.combo_preset.clear()
-            sel_idx = 0
-            for idx, p in enumerate(self._presets):
-                label = p.name if p.builtin else f"{p.name} (Custom)"
-                self.combo_preset.addItem(label, p.id)
-                self.combo_preset.setItemData(idx, build_preset_tooltip(p), Qt.ItemDataRole.ToolTipRole)
-                if cur_id and p.id == cur_id:
-                    sel_idx = idx
-            if self.combo_preset.count() > 0:
-                self.combo_preset.setCurrentIndex(sel_idx)
-                preset = self._presets[sel_idx]
-                self.lbl_preset_desc.setText(preset.description)
-                set_tooltip(self.lbl_preset_desc, build_preset_tooltip(preset))
-                self.btn_update_preset.setEnabled(not preset.builtin)
-                self.btn_del_preset.setEnabled(not preset.builtin)
-            _make_combo_compact(self.combo_preset)
-        finally:
-            self.combo_preset.blockSignals(False)
+        cur_id = str(self.combo_preset.currentData() or "")
+        self._populate_preset_combo(select_id=cur_id or None)
+        self._refresh_preset_header_state()
 
     def _on_mode_toggled(self) -> None:
         self.target_box.setVisible(self.rb_target_mode.isChecked())
         if not self._loading:
+            self._refresh_preset_header_state()
             self.settings_changed.emit()
 
     def _on_engine_changed(self) -> None:
         self._sync_enabled_states()
         if not self._loading:
+            self._refresh_preset_header_state()
             self.settings_changed.emit()
 
     def _sync_enabled_states(self) -> None:
@@ -1578,29 +2104,142 @@ class SettingsPanel(QWidget):
             self.tabs.setCurrentIndex(4)
 
     # ------------------------------------------------------------------
-    # Presets CRUD & JSON Import/Export
+    # Presets CRUD, Minimalist Quick Menu & Preset Manager Dialog
     # ------------------------------------------------------------------
 
-    def _reload_presets(self, select_id: str | None = None) -> None:
+    def _fallback_select_id(self, requested_id: str | None = None) -> str:
+        ids = {p.id for p in self._presets}
+        if not ids:
+            return CUSTOM_MANUAL_PRESET_ID
+        if requested_id and requested_id in ids:
+            return requested_id
+        startup_id = self.preset_store.startup_preset_id()
+        if startup_id in ids:
+            return startup_id
+        if DEFAULT_STARTUP_PRESET_ID in ids:
+            return DEFAULT_STARTUP_PRESET_ID
+        return self._presets[0].id
+
+    def _populate_preset_combo(self, select_id: str | None = None) -> int:
         self._presets = self.preset_store.list_presets()
+        any_builtins = any(p.builtin for p in self._presets)
+        startup_id = self.preset_store.startup_preset_id()
+        target_id = self._fallback_select_id(select_id)
+
         self.combo_preset.blockSignals(True)
-        self.combo_preset.clear()
         sel_idx = 0
-        for idx, p in enumerate(self._presets):
-            label = p.name if p.builtin else f"{p.name} (Custom)"
-            self.combo_preset.addItem(label, p.id)
-            self.combo_preset.setItemData(idx, build_preset_tooltip(p), Qt.ItemDataRole.ToolTipRole)
-            if select_id and p.id == select_id:
-                sel_idx = idx
-        self.combo_preset.setCurrentIndex(sel_idx)
-        _make_combo_compact(self.combo_preset)
-        self.combo_preset.blockSignals(False)
+        try:
+            self.combo_preset.clear()
+            if not self._presets:
+                self.combo_preset.addItem("Custom Settings", CUSTOM_MANUAL_PRESET_ID)
+                self.combo_preset.setItemData(
+                    0,
+                    build_manual_custom_settings_tooltip(),
+                    Qt.ItemDataRole.ToolTipRole,
+                )
+                sel_idx = 0
+            else:
+                for idx, p in enumerate(self._presets):
+                    label = format_preset_dropdown_label(
+                        p,
+                        any_builtins_visible=any_builtins,
+                        startup_default_id=startup_id,
+                    )
+                    self.combo_preset.addItem(label, p.id)
+                    self.combo_preset.setItemData(
+                        idx, build_preset_tooltip(p), Qt.ItemDataRole.ToolTipRole
+                    )
+                    if p.id == target_id:
+                        sel_idx = idx
+            self.combo_preset.setCurrentIndex(sel_idx)
+            _make_combo_compact(self.combo_preset)
+        finally:
+            self.combo_preset.blockSignals(False)
+        return sel_idx
+
+    def _reload_presets(
+        self, select_id: str | None = None, *, load_selected: bool = True
+    ) -> None:
+        sel_idx = self._populate_preset_combo(select_id=select_id)
         self.presets_changed.emit()
-        self._on_preset_selected(sel_idx)
+        if load_selected and self._presets:
+            self._on_preset_selected(sel_idx)
+        else:
+            self._refresh_preset_header_state()
 
     def presets(self) -> list[Preset]:
-        """Return currently loaded presets (built-in + custom)."""
+        """Return currently visible presets in user-configured order."""
         return list(self._presets)
+
+    def selected_preset_id(self) -> str:
+        """Return active dropdown preset ID, or `CUSTOM_MANUAL_PRESET_ID` when in zero-preset manual mode."""
+        return str(self.combo_preset.currentData() or CUSTOM_MANUAL_PRESET_ID)
+
+    def is_preset_dirty(self) -> bool:
+        """Return True when current tab controls differ from the selected preset's saved settings."""
+        cur = self.current_preset()
+        if cur is None:
+            return False
+        cur_d = cur.settings.to_dict()
+        snap_d = self.collect_settings().to_dict()
+        cur_d.pop("preset_id", None)
+        cur_d.pop("page_overrides", None)
+        snap_d.pop("preset_id", None)
+        snap_d.pop("page_overrides", None)
+        return cur_d != snap_d
+
+    def _refresh_preset_header_state(self) -> None:
+        cur = self.current_preset()
+        dirty = self.is_preset_dirty()
+        any_builtins = any(p.builtin for p in self._presets)
+        startup_id = self.preset_store.startup_preset_id()
+
+        # Keep combo item labels synced with dirty indicator `•` without firing selection change
+        self.combo_preset.blockSignals(True)
+        try:
+            for idx, p in enumerate(self._presets):
+                if idx < self.combo_preset.count():
+                    lbl = format_preset_dropdown_label(
+                        p,
+                        any_builtins_visible=any_builtins,
+                        startup_default_id=startup_id,
+                        dirty=(dirty and cur is not None and p.id == cur.id),
+                    )
+                    if self.combo_preset.itemText(idx) != lbl:
+                        self.combo_preset.setItemText(idx, lbl)
+        finally:
+            self.combo_preset.blockSignals(False)
+
+        if cur is None:
+            self.lbl_preset_desc.setText(
+                "Manual compression settings — adjust any tab below or click Save… to create a preset."
+            )
+            set_tooltip(self.lbl_preset_desc, build_manual_custom_settings_tooltip())
+            self.btn_revert_preset.setVisible(False)
+            self._set_primary_save_button_mode(update_mode=False)
+            return
+
+        desc = f"(Modified) {cur.description}" if dirty else cur.description
+        self.lbl_preset_desc.setText(desc)
+        set_tooltip(self.lbl_preset_desc, build_preset_tooltip(cur))
+        self.btn_revert_preset.setVisible(dirty)
+        self._set_primary_save_button_mode(update_mode=(not cur.builtin and dirty))
+
+    def _set_primary_save_button_mode(self, *, update_mode: bool) -> None:
+        target_name = "PrimaryActionBtn" if update_mode else "ActionBtn"
+        target_text = "Update" if update_mode else "Save…"
+        if self.btn_save_preset.text() != target_text:
+            self.btn_save_preset.setText(target_text)
+        if self.btn_save_preset.objectName() != target_name:
+            self.btn_save_preset.setObjectName(target_name)
+            style = self.btn_save_preset.style()
+            if style is not None:
+                style.unpolish(self.btn_save_preset)
+                style.polish(self.btn_save_preset)
+        set_tooltip(
+            self.btn_save_preset,
+            SETTINGS_TOOLTIPS["btn_update_preset" if update_mode else "btn_save_preset"],
+        )
 
     def select_preset_by_id(self, preset_id: str) -> bool:
         """Select a preset in the dropdown by ID (triggers preset load & `settings_changed`)."""
@@ -1613,18 +2252,16 @@ class SettingsPanel(QWidget):
     def apply_external_settings(self, s: CompressionSettings) -> None:
         """Apply settings edited externally (e.g. from the Inspector) without echoing `settings_changed`."""
         self.load_settings(s)
-        if s.preset_id:
+        if s.preset_id and self._presets:
             self.combo_preset.blockSignals(True)
-            for i in range(self.combo_preset.count()):
-                if self.combo_preset.itemData(i) == s.preset_id:
-                    self.combo_preset.setCurrentIndex(i)
-                    preset = self._presets[i]
-                    self.lbl_preset_desc.setText(preset.description)
-                    set_tooltip(self.lbl_preset_desc, build_preset_tooltip(preset))
-                    self.btn_update_preset.setEnabled(not preset.builtin)
-                    self.btn_del_preset.setEnabled(not preset.builtin)
-                    break
-            self.combo_preset.blockSignals(False)
+            try:
+                for i in range(self.combo_preset.count()):
+                    if self.combo_preset.itemData(i) == s.preset_id:
+                        self.combo_preset.setCurrentIndex(i)
+                        break
+            finally:
+                self.combo_preset.blockSignals(False)
+        self._refresh_preset_header_state()
 
     def current_preset(self) -> Preset | None:
         idx = self.combo_preset.currentIndex()
@@ -1634,42 +2271,201 @@ class SettingsPanel(QWidget):
 
     def _on_preset_selected(self, idx: int) -> None:
         if idx < 0 or idx >= len(self._presets):
+            self._refresh_preset_header_state()
             return
         preset = self._presets[idx]
-        self.lbl_preset_desc.setText(preset.description)
-        set_tooltip(self.lbl_preset_desc, build_preset_tooltip(preset))
-        self.btn_update_preset.setEnabled(not preset.builtin)
-        self.btn_del_preset.setEnabled(not preset.builtin)
         self.load_settings(preset.settings)
+        self._refresh_preset_header_state()
         self.settings_changed.emit()
 
-    def _save_custom_preset(self) -> None:
+    def _on_primary_save_or_update_clicked(self) -> None:
         cur = self.current_preset()
-        default_name = cur.name if (cur and not cur.builtin) else "My Custom Preset"
+        if cur is not None and not cur.builtin and self.is_preset_dirty():
+            self._update_active_custom_preset_settings()
+        else:
+            self._save_as_new_preset()
+
+    def _revert_to_current_preset(self) -> None:
+        cur = self.current_preset()
+        if cur is None:
+            return
+        self.load_settings(cur.settings)
+        self._refresh_preset_header_state()
+        self.settings_changed.emit()
+
+    def _build_preset_quick_menu(self) -> QMenu:
+        cur = self.current_preset()
+        dirty = self.is_preset_dirty()
+        is_custom = bool(cur is not None and not cur.builtin)
+        is_builtin = bool(cur is not None and cur.builtin)
+        startup_id = self.preset_store.startup_preset_id()
+        hidden_cnt = len(self.preset_store.hidden_builtin_ids())
+
+        menu = QMenu(self)
+        menu.setToolTipsVisible(True)
+
+        act_save_new = menu.addAction("Save as New Preset…")
+        act_save_new.setToolTip(SETTINGS_TOOLTIPS["btn_save_preset"])
+        act_save_new.triggered.connect(self._save_as_new_preset)
+
+        update_lbl = f'Update "{cur.name}"' if is_custom and cur is not None else "Update Custom Preset"
+        act_update = menu.addAction(update_lbl)
+        act_update.setEnabled(is_custom)
+        act_update.setToolTip(SETTINGS_TOOLTIPS["btn_update_preset"])
+        act_update.triggered.connect(self._update_active_custom_preset_settings)
+
+        act_edit_meta = menu.addAction("Rename / Edit Description…")
+        act_edit_meta.setEnabled(is_custom)
+        act_edit_meta.setToolTip(SETTINGS_TOOLTIPS["mgr_apply_meta"])
+        act_edit_meta.triggered.connect(self._rename_custom_preset_dialog)
+
+        act_revert = menu.addAction("Revert Unsaved Changes")
+        act_revert.setEnabled(bool(cur is not None and dirty))
+        act_revert.setToolTip(SETTINGS_TOOLTIPS["btn_revert_preset"])
+        act_revert.triggered.connect(self._revert_to_current_preset)
+
+        menu.addSeparator()
+
+        act_dup = menu.addAction("Duplicate Preset")
+        act_dup.setEnabled(cur is not None)
+        act_dup.setToolTip(SETTINGS_TOOLTIPS["btn_dup_preset"])
+        act_dup.triggered.connect(self._duplicate_preset)
+
+        if is_builtin:
+            act_customize = menu.addAction("Customize (Clone & Hide Built-in)")
+            act_customize.setToolTip(SETTINGS_TOOLTIPS["mgr_customize_builtin"])
+            act_customize.triggered.connect(self._customize_current_builtin)
+
+        is_cur_startup = bool(cur is not None and cur.id == startup_id)
+        act_startup = menu.addAction(
+            "★ Startup Default" if is_cur_startup else "★ Set as Startup Default"
+        )
+        act_startup.setEnabled(bool(cur is not None and not is_cur_startup))
+        act_startup.setToolTip(SETTINGS_TOOLTIPS["mgr_set_startup"])
+        act_startup.triggered.connect(self._set_current_as_startup_default)
+
+        if cur is None:
+            act_hide_del = menu.addAction("Hide / Delete Preset")
+            act_hide_del.setEnabled(False)
+        elif cur.builtin:
+            act_hide_del = menu.addAction(f'Hide "{cur.name}"')
+            act_hide_del.setToolTip(SETTINGS_TOOLTIPS["btn_hide_preset"])
+            act_hide_del.triggered.connect(self._hide_current_builtin)
+        else:
+            act_hide_del = menu.addAction(f'Delete "{cur.name}"')
+            act_hide_del.setToolTip(SETTINGS_TOOLTIPS["btn_del_preset"])
+            act_hide_del.triggered.connect(self._delete_preset)
+
+        menu.addSeparator()
+
+        act_imp = menu.addAction("Import Preset / Pack…")
+        act_imp.setToolTip(SETTINGS_TOOLTIPS["btn_imp_preset"])
+        act_imp.triggered.connect(self._import_preset)
+
+        act_exp = menu.addAction("Export Current Preset…")
+        act_exp.setToolTip(SETTINGS_TOOLTIPS["btn_exp_preset"])
+        act_exp.triggered.connect(self._export_preset)
+
+        menu.addSeparator()
+
+        mgr_lbl = (
+            f"Manage Compression Presets… ({hidden_cnt} hidden)"
+            if hidden_cnt > 0
+            else "Manage Compression Presets…"
+        )
+        act_mgr = menu.addAction(mgr_lbl)
+        act_mgr.setToolTip(SETTINGS_TOOLTIPS["mgr_list"])
+        act_mgr.triggered.connect(self.open_preset_manager)
+        return menu
+
+    def _show_preset_quick_menu(self) -> None:
+        menu = self._build_preset_quick_menu()
+        pos = self.btn_preset_menu.mapToGlobal(QPoint(0, self.btn_preset_menu.height() + 2))
+        menu.exec(pos)
+
+    def open_preset_manager(self) -> None:
+        """Open the modal `Manage Compression Presets` dialog."""
+        cur = self.current_preset()
+        initial_id = cur.id if cur is not None else None
+
+        def _on_mgr_changed(preferred_select_id: str | None) -> None:
+            keep_id = preferred_select_id or str(self.combo_preset.currentData() or "")
+            prev_preset = self.current_preset()
+            self._populate_preset_combo(select_id=keep_id)
+            self.presets_changed.emit()
+            new_cur = self.current_preset()
+            if preferred_select_id and new_cur is not None and new_cur.id == preferred_select_id:
+                self.load_settings(new_cur.settings)
+                self._refresh_preset_header_state()
+                self.settings_changed.emit()
+            elif prev_preset is not None and new_cur is not None and prev_preset.id != new_cur.id:
+                self.load_settings(new_cur.settings)
+                self._refresh_preset_header_state()
+                self.settings_changed.emit()
+            else:
+                self._refresh_preset_header_state()
+
+        dlg = PresetManagerDialog(
+            self.preset_store,
+            self,
+            initial_select_id=initial_id,
+            current_settings_provider=self.collect_settings,
+            on_changed=_on_mgr_changed,
+        )
+        dlg.exec()
+
+    def _save_as_new_preset(self) -> None:
+        cur = self.current_preset()
+        default_name = f"{cur.name} Custom" if (cur and cur.builtin) else (cur.name if cur else "My Custom Preset")
         name, ok = QInputDialog.getText(self, "Save Custom Preset", "Preset Name:", text=default_name)
         if not ok or not name.strip():
             return
         desc, _ = self._prompt_preset_description(
             cur.description if (cur and not cur.builtin) else ""
         )
-        pid = cur.id if (cur and not cur.builtin and cur.name == name.strip()) else f"custom-{uuid.uuid4().hex[:8]}"
+        pid = f"custom-{uuid.uuid4().hex[:8]}"
+        snap = self.collect_settings()
+        snap.preset_id = pid
         new_preset = Preset(
             id=pid,
             name=name.strip(),
             description=desc.strip() or "User-defined custom compression preset.",
             builtin=False,
-            settings=self.collect_settings(),
+            settings=snap,
         )
-        self.preset_store.upsert_custom_preset(new_preset)
+        self.preset_store.upsert_custom_preset(
+            new_preset, insert_after_id=(cur.id if cur is not None else None)
+        )
         self._reload_presets(select_id=pid)
 
-    def _update_custom_preset(self) -> None:
+    def _save_custom_preset(self) -> None:
+        """Backwards-compatible alias for saving a new custom preset."""
+        self._save_as_new_preset()
+
+    def _update_active_custom_preset_settings(self) -> None:
+        cur = self.current_preset()
+        if not cur or cur.builtin:
+            return
+        snap = self.collect_settings()
+        snap.preset_id = cur.id
+        updated = Preset(
+            id=cur.id,
+            name=cur.name,
+            description=cur.description,
+            builtin=False,
+            settings=snap,
+        )
+        self.preset_store.upsert_custom_preset(updated)
+        self._reload_presets(select_id=cur.id, load_selected=False)
+        self.settings_changed.emit()
+
+    def _rename_custom_preset_dialog(self) -> None:
         cur = self.current_preset()
         if not cur or cur.builtin:
             return
         name, ok = QInputDialog.getText(
             self,
-            "Update Custom Preset",
+            "Rename Custom Preset",
             "Preset Name:",
             text=cur.name,
         )
@@ -1678,15 +2474,17 @@ class SettingsPanel(QWidget):
         desc, ok = self._prompt_preset_description(cur.description)
         if not ok:
             return
+        snap = self.collect_settings()
+        snap.preset_id = cur.id
         updated_preset = Preset(
             id=cur.id,
             name=name.strip(),
             description=desc.strip() or "User-defined custom compression preset.",
             builtin=False,
-            settings=self.collect_settings(),
+            settings=snap,
         )
         self.preset_store.upsert_custom_preset(updated_preset)
-        self._reload_presets(select_id=cur.id)
+        self._reload_presets(select_id=cur.id, load_selected=False)
 
     def _prompt_preset_description(self, initial_text: str) -> tuple[str, bool]:
         dlg = QDialog(self)
@@ -1720,15 +2518,45 @@ class SettingsPanel(QWidget):
         cur = self.current_preset()
         base_name = f"{cur.name} Copy" if cur else "Custom Preset"
         pid = f"custom-{uuid.uuid4().hex[:8]}"
+        snap = self.collect_settings()
+        snap.preset_id = pid
         dup = Preset(
             id=pid,
             name=base_name,
             description=cur.description if cur else "",
             builtin=False,
-            settings=self.collect_settings(),
+            settings=snap,
         )
-        self.preset_store.upsert_custom_preset(dup)
+        self.preset_store.upsert_custom_preset(
+            dup, insert_after_id=(cur.id if cur is not None else None)
+        )
         self._reload_presets(select_id=pid)
+
+    def _customize_current_builtin(self) -> None:
+        cur = self.current_preset()
+        if cur is None or not cur.builtin:
+            return
+        clone = self.preset_store.customize_builtin_preset(
+            cur.id, settings_override=self.collect_settings()
+        )
+        self._reload_presets(select_id=clone.id)
+
+    def _set_current_as_startup_default(self) -> None:
+        cur = self.current_preset()
+        if cur is None:
+            return
+        self.preset_store.set_startup_preset_id(cur.id)
+        self._refresh_preset_header_state()
+        self.presets_changed.emit()
+
+    def _hide_current_builtin(self) -> None:
+        cur = self.current_preset()
+        if cur is None or not cur.builtin:
+            return
+        self.preset_store.set_builtin_visible(cur.id, False)
+        remaining = self.preset_store.list_presets()
+        # Only load next preset if one remains; in zero-preset mode, keep current manual settings intact
+        self._reload_presets(select_id=None, load_selected=bool(remaining))
 
     def _delete_preset(self) -> None:
         cur = self.current_preset()
@@ -1742,7 +2570,8 @@ class SettingsPanel(QWidget):
         )
         if ans == QMessageBox.StandardButton.Yes:
             self.preset_store.delete_custom_preset(cur.id)
-            self._reload_presets(select_id="acrobat-max")
+            remaining = self.preset_store.list_presets()
+            self._reload_presets(select_id=None, load_selected=bool(remaining))
 
     def _export_preset(self) -> None:
         cur = self.current_preset()
@@ -1764,12 +2593,12 @@ class SettingsPanel(QWidget):
 
     def _import_preset(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "Import Preset JSON", "", "JSON Files (*.json)"
+            self, "Import Preset or Pack JSON", "", "JSON Files (*.json)"
         )
         if path:
             try:
-                imported = self.preset_store.import_preset(Path(path))
-                self._reload_presets(select_id=imported.id)
+                imported = self.preset_store.import_presets(Path(path), apply_pack_layout=True)
+                self._reload_presets(select_id=imported[-1].id)
             except Exception as exc:
                 QMessageBox.warning(self, "Import Failed", f"Could not load preset JSON:\n{exc}")
 

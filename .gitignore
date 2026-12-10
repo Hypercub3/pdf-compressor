@@ -19,6 +19,7 @@ SHA256SUMS.txt
 
 # Unit test / coverage caches
 .pytest_cache/
+.pytest_tmp/
 .coverage
 htmlcov/
 

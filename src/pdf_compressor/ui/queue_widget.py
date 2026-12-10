@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from pdf_compressor.core.models import JobItem, JobStatus, Preset, build_builtin_presets, format_bytes
-from pdf_compressor.ui.settings_panel import _make_combo_compact
+from pdf_compressor.ui.settings_panel import _make_combo_compact, format_preset_dropdown_label
 from pdf_compressor.ui.tooltips import (
     QUEUE_HEADER_TOOLTIPS,
     QUEUE_TOOLTIPS,
@@ -55,6 +55,7 @@ class QueueWidget(QWidget):
 
     paths_dropped = Signal(list)  # list[str]
     inspect_requested = Signal(str)  # job_id
+    open_input_requested = Signal(str)  # job_id
     open_output_requested = Signal(str)  # job_id
     reveal_requested = Signal(str)  # job_id
     retry_requested = Signal(str)  # job_id
@@ -375,9 +376,10 @@ class QueueWidget(QWidget):
                 combo.setItemData(1, ov_tip, Qt.ItemDataRole.ToolTipRole)
                 selected_idx = 1
 
+        any_builtins = any(p.builtin for p in self._presets)
         for p in self._presets:
             idx = combo.count()
-            label = p.name if p.builtin else f"{p.name} (Custom)"
+            label = format_preset_dropdown_label(p, any_builtins_visible=any_builtins)
             combo.addItem(label, p.id)
             combo.setItemData(idx, build_preset_tooltip(p), Qt.ItemDataRole.ToolTipRole)
             if (
@@ -411,6 +413,103 @@ class QueueWidget(QWidget):
             return
         self.override_preset_changed.emit(job_id, data)
 
+    def _build_context_menu(self, jobs: list[JobItem]) -> QMenu:
+        ids = [j.id for j in jobs]
+        is_single = len(jobs) == 1
+        single_job = jobs[0] if is_single else None
+        has_input = bool(single_job and single_job.input_path and Path(single_job.input_path).exists())
+        has_output = bool(single_job and single_job.output_path and Path(single_job.output_path).exists())
+        editable_jobs = [
+            j for j in jobs if j.status not in (JobStatus.COMPRESSING, JobStatus.ANALYZING)
+        ]
+        has_editable = bool(editable_jobs)
+        has_file_override = any(j.settings_override is not None for j in editable_jobs)
+        has_page_override = any(bool(j.page_overrides) for j in editable_jobs)
+
+        menu = QMenu(self)
+        menu.setToolTipsVisible(True)
+
+        act_inspect = menu.addAction("Inspect / Compare...")
+        act_inspect.setEnabled(is_single)
+        if is_single and single_job is not None:
+            act_inspect.triggered.connect(lambda _=False, jid=single_job.id: self.inspect_requested.emit(jid))
+        else:
+            act_inspect.setToolTip("Select a single PDF to inspect.")
+
+        act_open_file = menu.addAction("Open File")
+        act_open_file.setEnabled(is_single and has_input)
+        if is_single and single_job is not None:
+            act_open_file.triggered.connect(lambda _=False, jid=single_job.id: self.open_input_requested.emit(jid))
+        if not is_single:
+            act_open_file.setToolTip("Select a single PDF to open.")
+        elif not has_input:
+            act_open_file.setToolTip("Original PDF file was not found on disk.")
+
+        act_open_comp = menu.addAction("Open Compressed File")
+        act_open_comp.setEnabled(is_single and has_output)
+        if is_single and single_job is not None:
+            act_open_comp.triggered.connect(lambda _=False, jid=single_job.id: self.open_output_requested.emit(jid))
+        if not is_single:
+            act_open_comp.setToolTip("Select a single PDF to open.")
+        elif not has_output:
+            act_open_comp.setToolTip("No compressed output file exists yet.")
+
+        act_open_folder = menu.addAction("Open Folder")
+        act_open_folder.setEnabled(is_single and (has_output or has_input))
+        if is_single and single_job is not None:
+            act_open_folder.triggered.connect(lambda _=False, jid=single_job.id: self.reveal_requested.emit(jid))
+        if not is_single:
+            act_open_folder.setToolTip("Select a single PDF to open its folder.")
+        elif not (has_output or has_input):
+            act_open_folder.setToolTip("File not found on disk.")
+
+        menu.addSeparator()
+
+        sub = menu.addMenu("Assign Profile Override")
+        sub.menuAction().setEnabled(has_editable)
+        if not has_editable:
+            sub.menuAction().setToolTip("Cannot change overrides while selected file(s) are compressing.")
+        act_global = sub.addAction("Global (Default)")
+        act_global.triggered.connect(lambda: self.assign_preset_requested.emit(ids, "__global__"))
+        if self._presets:
+            sub.addSeparator()
+            any_builtins = any(p.builtin for p in self._presets)
+            for p in self._presets:
+                label = format_preset_dropdown_label(p, any_builtins_visible=any_builtins)
+                act = sub.addAction(label)
+                act.triggered.connect(lambda _=False, pid=p.id: self.assign_preset_requested.emit(ids, pid))
+
+        act_edit_ov = menu.addAction("Edit Custom Settings in Panel")
+        act_edit_ov.setEnabled(has_editable)
+        act_edit_ov.triggered.connect(lambda: self.edit_override_requested.emit(ids))
+        if not has_editable:
+            act_edit_ov.setToolTip("Cannot edit overrides while selected file(s) are compressing.")
+
+        act_reset = menu.addAction("Reset Selected File Override(s) to Global")
+        act_reset.setEnabled(has_file_override)
+        act_reset.triggered.connect(lambda: self.reset_override_requested.emit(ids))
+        if not has_editable:
+            act_reset.setToolTip("Cannot reset overrides while selected file(s) are compressing.")
+        elif not has_file_override:
+            act_reset.setToolTip("Selected file(s) already use Global settings.")
+
+        act_clear_pg = menu.addAction("Clear Per-Page Overrides")
+        act_clear_pg.setEnabled(has_page_override)
+        act_clear_pg.triggered.connect(lambda: self.clear_page_overrides_requested.emit(ids))
+        if not has_editable:
+            act_clear_pg.setToolTip("Cannot clear page overrides while selected file(s) are compressing.")
+        elif not has_page_override:
+            act_clear_pg.setToolTip("No per-page overrides are set on selected file(s).")
+
+        menu.addSeparator()
+        clear_label = "Clear Selected File" if is_single else f"Clear Selected Files ({len(jobs)})"
+        act_clear_sel = menu.addAction(clear_label)
+        act_clear_sel.setEnabled(has_editable)
+        act_clear_sel.triggered.connect(lambda: self.remove_selected_requested.emit(list(ids)))
+        if not has_editable:
+            act_clear_sel.setToolTip("Cannot remove actively compressing or analyzing files.")
+        return menu
+
     def _on_context_menu(self, pos: QPoint) -> None:
         idx = self.table.indexAt(pos)
         if idx.isValid() and not self.table.selectionModel().isRowSelected(idx.row()):
@@ -422,42 +521,7 @@ class QueueWidget(QWidget):
         jobs = [j for j in jobs if j is not None]
         if not jobs:
             return
-
-        menu = QMenu(self)
-        if len(jobs) == 1:
-            act_inspect = menu.addAction("Inspect / Compare...")
-            act_inspect.triggered.connect(lambda: self.inspect_requested.emit(jobs[0].id))
-            menu.addSeparator()
-
-        sub = menu.addMenu("Assign Profile Override")
-        act_global = sub.addAction("Global (Default)")
-        act_global.triggered.connect(lambda: self.assign_preset_requested.emit(ids, "__global__"))
-        sub.addSeparator()
-        for p in self._presets:
-            label = p.name if p.builtin else f"{p.name} (Custom)"
-            act = sub.addAction(label)
-            act.triggered.connect(lambda _=False, pid=p.id: self.assign_preset_requested.emit(ids, pid))
-
-        act_edit_ov = menu.addAction("Edit Custom Settings in Panel")
-        act_edit_ov.triggered.connect(lambda: self.edit_override_requested.emit(ids))
-
-        if any(j.settings_override is not None for j in jobs):
-            act_reset = menu.addAction("Reset Selected File Override(s) to Global")
-            act_reset.triggered.connect(lambda: self.reset_override_requested.emit(ids))
-
-        if any(j.page_overrides for j in jobs):
-            act_clear_pg = menu.addAction("Clear Per-Page Overrides")
-            act_clear_pg.triggered.connect(lambda: self.clear_page_overrides_requested.emit(ids))
-
-        removable_ids = [
-            j.id for j in jobs if j.status not in (JobStatus.COMPRESSING, JobStatus.ANALYZING)
-        ]
-        menu.addSeparator()
-        clear_label = "Clear Selected File" if len(jobs) == 1 else f"Clear Selected Files ({len(jobs)})"
-        act_clear_sel = menu.addAction(clear_label)
-        act_clear_sel.setEnabled(bool(removable_ids))
-        act_clear_sel.triggered.connect(lambda: self.remove_selected_requested.emit(list(ids)))
-
+        menu = self._build_context_menu(jobs)
         menu.exec(self.table.viewport().mapToGlobal(pos))
 
     def _on_delete_key(self) -> None:

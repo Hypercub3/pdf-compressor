@@ -33,15 +33,19 @@ The main window is split into three areas:
 
 ## 2. Presets & Compression Mode
 
-### Preset Management
+### Preset Management & Manage Compression Presets
 
-The preset dropdown lists the 6 built-in presets (defaulting to **Acrobat-Style Maximum Compression** on startup) followed by your saved custom presets, with preset management actions on the left and JSON file I/O on the right:
+The **Preset & Compression Mode** card uses a minimalist single-row bar (`[ Preset ▾ ] [ Save… / Update ] [ ⋯ ]`):
 
-- **Save**: Saves the current control values as a new custom preset in `custom_presets.json`.
-- **Update**: Overwrites the currently selected custom preset (disabled for built-in presets).
-- **Duplicate**: Clones any built-in or custom preset into a new editable custom preset.
-- **Delete**: Deletes the currently selected custom preset.
-- **Import / Export**: Imports or exports standalone `.json` preset files that can also be passed directly to the CLI via `--preset path\to\preset.json`.
+- **Save… / Update**: Saves current tab values as a new custom preset in `custom_presets.json`, or switches automatically to **Update** whenever an active custom preset has unsaved tweaks (`•` indicator) to update it in place with one click.
+- **Revert**: Appears inline beside the preset description whenever you tweak controls away from the selected preset, snapping all tabs back to the saved preset values.
+- **`⋯` Quick Menu**: Provides one-click access to **Save as New Preset…**, **Update**, **Rename / Edit Description…**, **Revert Unsaved Changes**, **Duplicate Preset**, **Customize (Clone & Hide Built-in)**, **★ Set as Startup Default**, **Hide / Delete Preset**, **Import Preset / Pack…**, **Export Current Preset…**, and **Manage Compression Presets…**.
+- **Manage Compression Presets Dialog**:
+  - **Unified Reordering**: Drag rows or click **↑ Up / ↓ Down** to arrange presets in any order across both the Settings Panel and Queue **Override** dropdowns (including placing custom presets above built-ins).
+  - **Hide Built-in Presets**: Uncheck individual built-in presets or click **Hide All Built-ins** for a 100% user-defined workflow (automatically dropping the `(Custom)` dropdown suffix when all built-ins are hidden, and running cleanly in manual **`Custom Settings`** mode when zero presets are visible). Hidden built-ins remain usable via CLI `--preset`.
+  - **Customize (Clone & Hide)**: Clones a read-only built-in preset into an editable custom preset in the exact same slot and hides the original built-in.
+  - **Inline Custom Editor & Portable Packs**: Edit custom preset names and descriptions directly, or click **Export Pack…** / **Import…** to share multi-preset JSON bundles.
+  - **Startup Behavior**: **Remember last active preset & manual tweaks on launch** (enabled by default) restores your exact last compression configuration across restarts; uncheck it to always boot cleanly into your pinned **★ Startup Default** preset.
 
 ### Compression Engine
 

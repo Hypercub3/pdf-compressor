@@ -1199,8 +1199,10 @@ def test_phase2_indexed_flate_lossless_jpeg_smask_and_offpage_crop(tmp_path: Pat
     p_sm.close()
 
     assert CompressionSettings().images.auto_grayscale_neutral is False
+    assert CompressionSettings().structure.optimize_ocr_fonts is False
     for preset in build_builtin_presets():
         assert preset.settings.images.auto_grayscale_neutral is False, preset.id
+        assert preset.settings.structure.optimize_ocr_fonts is False, preset.id
 
     s_py_default = get_builtin_preset("ebook").settings
     s_py_default.engine = EngineKind.PYTHON
@@ -1480,7 +1482,7 @@ def test_phase5_struct_tree_hidden_ocg_vector_precision_and_legacy_json(tmp_path
     loaded = CompressionSettings.from_dict(legacy_dict)
     assert loaded.images.color_dpi == 140
     assert loaded.mono.mixed_mode == MixedPageMode.AUTO
-    assert loaded.structure.optimize_ocr_fonts is True
+    assert loaded.structure.optimize_ocr_fonts is False
 
 
 def test_batch_runner_respects_per_file_settings_override(tmp_path: Path) -> None:

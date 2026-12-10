@@ -74,7 +74,7 @@ class MainWindow(QMainWindow):
     sig_job_finished = Signal(str, object)  # (job_id, CompressionResult)
     sig_batch_done = Signal()
 
-    def __init__(self) -> None:
+    def __init__(self, *, preset_store: PresetStore | None = None) -> None:
         super().__init__()
         self.setWindowTitle("PDF Compressor — Hybrid Desktop Optimizer")
         app_icon = _resolve_app_icon()
@@ -82,7 +82,7 @@ class MainWindow(QMainWindow):
             self.setWindowIcon(app_icon)
         self.resize(1380, 840)
 
-        self.preset_store = PresetStore()
+        self.preset_store = preset_store or PresetStore()
         prefs = self.preset_store.load_preferences()
         self._dark_theme = bool(prefs.get("dark_theme", True))
         self._inspector_dialog: InspectorDialog | None = None
@@ -90,6 +90,7 @@ class MainWindow(QMainWindow):
         self._syncing_panel_scope = False
         self._panel_scope: str = "global"
         self._global_settings: CompressionSettings = CompressionSettings()
+        self._global_selected_preset_id: str = ""
 
         default_workers = max(1, (os.cpu_count() or 2) // 2)
         self.runner = BatchRunner(max_workers=int(prefs.get("workers", default_workers)))
@@ -97,6 +98,7 @@ class MainWindow(QMainWindow):
         self._build_toolbar(default_workers, prefs)
         self._build_central_layout()
         self._global_settings = self.settings_panel.collect_settings()
+        self._global_selected_preset_id = self.settings_panel.selected_preset_id()
         self._sync_panel_scope_ui()
 
         # Connect worker signals to main-thread slots
@@ -244,6 +246,7 @@ class MainWindow(QMainWindow):
         self.queue_widget = QueueWidget()
         self.queue_widget.paths_dropped.connect(self._enqueue_paths)
         self.queue_widget.inspect_requested.connect(self._open_inspector)
+        self.queue_widget.open_input_requested.connect(self._open_input)
         self.queue_widget.open_output_requested.connect(self._open_output)
         self.queue_widget.reveal_requested.connect(self._reveal_in_explorer)
         self.queue_widget.retry_requested.connect(self._retry_job)
@@ -623,6 +626,8 @@ class MainWindow(QMainWindow):
 
     def _on_presets_changed(self) -> None:
         presets = self.settings_panel.presets()
+        if self._panel_scope == "global":
+            self._global_selected_preset_id = self.settings_panel.selected_preset_id()
         self.queue_widget.set_presets(presets)
         if self._inspector_dialog is not None and self._inspector_dialog.isVisible():
             self._inspector_dialog.sync_presets_from_main()
@@ -738,6 +743,7 @@ class MainWindow(QMainWindow):
         if self._panel_scope != "file":
             return
         self._global_settings = self.settings_panel.collect_settings()
+        self._global_selected_preset_id = self.settings_panel.selected_preset_id()
         if self._inspector_dialog is not None and self._inspector_dialog.isVisible():
             self._inspector_dialog.sync_settings_from_main(
                 self._global_settings.clone(),
@@ -874,6 +880,7 @@ class MainWindow(QMainWindow):
         snap = self.settings_panel.collect_settings()
         if self._panel_scope == "global":
             self._global_settings = snap.clone()
+            self._global_selected_preset_id = self.settings_panel.selected_preset_id()
             if self._inspector_dialog is not None and self._inspector_dialog.isVisible():
                 self._inspector_dialog.sync_settings_from_main(
                     self._global_settings.clone(),
@@ -901,11 +908,14 @@ class MainWindow(QMainWindow):
 
     def _on_inspector_settings_edited(self, settings) -> None:
         self._global_settings = settings.clone()
+        if settings.preset_id:
+            self._global_selected_preset_id = settings.preset_id
         if self._panel_scope != "global":
             return
         self._syncing_inspector_settings = True
         try:
             self.settings_panel.apply_external_settings(self._global_settings)
+            self._global_selected_preset_id = self.settings_panel.selected_preset_id()
         finally:
             self._syncing_inspector_settings = False
 
@@ -915,16 +925,20 @@ class MainWindow(QMainWindow):
             try:
                 self.settings_panel.select_preset_by_id(preset_id)
                 self._global_settings = self.settings_panel.collect_settings()
+                self._global_selected_preset_id = self.settings_panel.selected_preset_id()
             finally:
                 self._syncing_inspector_settings = False
         else:
             for p in self.settings_panel.presets():
                 if p.id == preset_id:
                     self._global_settings = p.settings.clone()
+                    self._global_selected_preset_id = p.id
                     break
 
     def _on_inspector_presets_changed(self) -> None:
         self.settings_panel.sync_presets_from_store()
+        if self._panel_scope == "global":
+            self._global_selected_preset_id = self.settings_panel.selected_preset_id()
         self.queue_widget.set_presets(self.settings_panel.presets())
 
     def _on_inspector_open_pdf(self, file_path: str) -> None:
@@ -1031,6 +1045,15 @@ class MainWindow(QMainWindow):
                 f"Updated per-page overrides for {Path(job.input_path).name}: {len(overrides)} override(s)."
             )
 
+    def _open_input(self, job_id: str) -> None:
+        job = self.queue_widget.get_job(job_id)
+        if not job or not job.input_path or not Path(job.input_path).exists():
+            return
+        if os.name == "nt":
+            os.startfile(job.input_path)  # type: ignore[attr-defined]
+        else:
+            subprocess.Popen(["xdg-open", job.input_path])
+
     def _open_output(self, job_id: str) -> None:
         job = self.queue_widget.get_job(job_id)
         if not job or not job.output_path or not Path(job.output_path).exists():
@@ -1105,6 +1128,9 @@ class MainWindow(QMainWindow):
 
     def _save_preferences(self) -> None:
         tp = self.settings_panel.collect_tool_paths()
+        if self._panel_scope == "global":
+            self._global_settings = self.settings_panel.collect_settings()
+            self._global_selected_preset_id = self.settings_panel.selected_preset_id()
         self.preset_store.save_preferences(
             {
                 "dark_theme": self._dark_theme,
@@ -1112,6 +1138,9 @@ class MainWindow(QMainWindow):
                 "ghostscript_path": tp.ghostscript_path,
                 "jbig2enc_path": tp.jbig2enc_path,
             }
+        )
+        self.preset_store.save_last_session_settings(
+            self._global_settings, self._global_selected_preset_id
         )
 
     def closeEvent(self, event) -> None:

@@ -210,7 +210,7 @@ class StructureSettings:
     """PDF internal structure and font optimization settings."""
 
     subset_fonts: bool = True
-    optimize_ocr_fonts: bool = True
+    optimize_ocr_fonts: bool = False
     compress_streams: bool = True
     use_zopfli: bool = True
     compact_vector_streams: bool = False
@@ -782,7 +782,7 @@ def build_builtin_presets() -> list[Preset]:
                 mono=MonoBinarizationSettings(mode=MonoConversionMode.OFF),
                 structure=StructureSettings(
                     subset_fonts=True,
-                    optimize_ocr_fonts=True,
+                    optimize_ocr_fonts=False,
                     compress_streams=True,
                     compact_vector_streams=True,
                     object_streams=True,
@@ -808,7 +808,7 @@ def build_builtin_presets() -> list[Preset]:
             description=(
                 "Hybrid scan & mixed-document pipeline: keeps vector pages crisp while optimizing embedded "
                 "graphics, decomposes mixed text+color pages with Hybrid MRC, converts text scans to 300 DPI "
-                "1-bit JBIG2/CCITT, encodes photos as 150 DPI JPEG 2000, zeros invisible OCR fonts, and strips bloat."
+                "1-bit JBIG2/CCITT, encodes photos as 150 DPI JPEG 2000, and strips bloat."
             ),
             builtin=True,
             settings=CompressionSettings(
@@ -852,7 +852,7 @@ def build_builtin_presets() -> list[Preset]:
                 ),
                 structure=StructureSettings(
                     subset_fonts=True,
-                    optimize_ocr_fonts=True,
+                    optimize_ocr_fonts=False,
                     compress_streams=True,
                     compact_vector_streams=True,
                     object_streams=True,
@@ -931,8 +931,12 @@ def resolve_default_config_dir() -> Path:
     return Path(appdata) / "PDFCompressor"
 
 
+DEFAULT_STARTUP_PRESET_ID = "acrobat-max"
+CUSTOM_MANUAL_PRESET_ID = "__custom__"
+
+
 class PresetStore:
-    """Persists custom user presets and application preferences as JSON."""
+    """Persists custom user presets, visibility/order metadata, and application preferences as JSON."""
 
     def __init__(self, config_dir: Path | None = None) -> None:
         if config_dir is None:
@@ -941,11 +945,187 @@ class PresetStore:
         self.presets_file = self.config_dir / "custom_presets.json"
         self.prefs_file = self.config_dir / "preferences.json"
 
-    def list_presets(self) -> list[Preset]:
-        """Return built-in presets followed by saved custom presets."""
-        presets = build_builtin_presets()
-        presets.extend(self.load_custom_presets())
-        return presets
+    # ------------------------------------------------------------------
+    # Preferences Persistence (Non-destructive Merge)
+    # ------------------------------------------------------------------
+
+    def load_preferences(self) -> dict[str, Any]:
+        if not self.prefs_file.exists():
+            return {}
+        try:
+            data = json.loads(self.prefs_file.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def save_preferences(self, prefs: dict[str, Any], *, merge: bool = True) -> None:
+        self.config_dir.mkdir(parents=True, exist_ok=True)
+        payload = self.load_preferences() if merge else {}
+        payload.update(prefs)
+        self.prefs_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    # ------------------------------------------------------------------
+    # Built-in Visibility & Unified Preset Ordering
+    # ------------------------------------------------------------------
+
+    def hidden_builtin_ids(self) -> set[str]:
+        """Return the set of built-in preset IDs currently hidden by the user."""
+        valid_builtins = {p.id for p in build_builtin_presets()}
+        raw = self.load_preferences().get("hidden_builtin_presets", [])
+        if not isinstance(raw, list):
+            return set()
+        return {str(pid) for pid in raw if str(pid) in valid_builtins}
+
+    def set_hidden_builtin_ids(self, hidden_ids: set[str] | list[str]) -> set[str]:
+        valid_builtins = {p.id for p in build_builtin_presets()}
+        cleaned = sorted({str(pid) for pid in hidden_ids if str(pid) in valid_builtins})
+        self.save_preferences({"hidden_builtin_presets": cleaned})
+        return set(cleaned)
+
+    def set_builtin_visible(self, preset_id: str, visible: bool) -> None:
+        hidden = self.hidden_builtin_ids()
+        if visible:
+            hidden.discard(preset_id)
+        else:
+            hidden.add(preset_id)
+        self.set_hidden_builtin_ids(hidden)
+
+    def set_all_builtins_hidden(self, hidden: bool) -> None:
+        if hidden:
+            self.set_hidden_builtin_ids({p.id for p in build_builtin_presets()})
+        else:
+            self.set_hidden_builtin_ids(set())
+
+    def preset_order(self) -> list[str]:
+        raw = self.load_preferences().get("preset_order", [])
+        if not isinstance(raw, list):
+            return []
+        seen: set[str] = set()
+        ordered: list[str] = []
+        for item in raw:
+            pid = str(item)
+            if pid and pid not in seen:
+                seen.add(pid)
+                ordered.append(pid)
+        return ordered
+
+    def set_preset_order(self, ordered_ids: list[str]) -> None:
+        seen: set[str] = set()
+        cleaned: list[str] = []
+        for item in ordered_ids:
+            pid = str(item)
+            if pid and pid not in seen:
+                seen.add(pid)
+                cleaned.append(pid)
+        self.save_preferences({"preset_order": cleaned})
+
+    def reset_order_and_visibility(self) -> None:
+        """Restore all built-in presets and reset dropdown order to built-ins followed by custom presets."""
+        self.save_preferences(
+            {
+                "hidden_builtin_presets": [],
+                "preset_order": [],
+            }
+        )
+
+    def list_presets(self, *, include_hidden: bool = False) -> list[Preset]:
+        """Return presets in user-configured order, excluding hidden built-ins unless *include_hidden* is True."""
+        all_presets = build_builtin_presets()
+        all_presets.extend(self.load_custom_presets())
+        by_id = {p.id: p for p in all_presets}
+
+        ordered: list[Preset] = []
+        seen: set[str] = set()
+        for pid in self.preset_order():
+            preset = by_id.get(pid)
+            if preset is not None and pid not in seen:
+                ordered.append(preset)
+                seen.add(pid)
+        for preset in all_presets:
+            if preset.id not in seen:
+                ordered.append(preset)
+                seen.add(preset.id)
+
+        if include_hidden:
+            return ordered
+        hidden = self.hidden_builtin_ids()
+        return [p for p in ordered if not (p.builtin and p.id in hidden)]
+
+    def any_builtins_visible(self) -> bool:
+        return any(p.builtin for p in self.list_presets(include_hidden=False))
+
+    # ------------------------------------------------------------------
+    # Startup Default & Last-Session Settings Persistence
+    # ------------------------------------------------------------------
+
+    def startup_preset_id(self) -> str:
+        raw = str(self.load_preferences().get("startup_preset_id") or "").strip()
+        return raw or DEFAULT_STARTUP_PRESET_ID
+
+    def set_startup_preset_id(self, preset_id: str) -> None:
+        self.save_preferences({"startup_preset_id": str(preset_id).strip() or DEFAULT_STARTUP_PRESET_ID})
+
+    def remember_last_settings(self) -> bool:
+        return bool(self.load_preferences().get("remember_last_settings", True))
+
+    def set_remember_last_settings(self, enabled: bool) -> None:
+        self.save_preferences({"remember_last_settings": bool(enabled)})
+
+    def save_last_session_settings(
+        self, settings: CompressionSettings, selected_preset_id: str
+    ) -> None:
+        snap = settings.clone()
+        snap.page_overrides = {}
+        self.save_preferences(
+            {
+                "last_selected_preset_id": str(selected_preset_id or CUSTOM_MANUAL_PRESET_ID),
+                "last_global_settings": snap.to_dict(),
+            }
+        )
+
+    def resolve_launch_state(self) -> tuple[str, CompressionSettings]:
+        """Resolve `(selected_preset_id, initial_settings)` on application startup."""
+        visible = self.list_presets(include_hidden=False)
+        vis_by_id = {p.id: p for p in visible}
+        prefs = self.load_preferences()
+
+        if bool(prefs.get("remember_last_settings", True)):
+            raw_last = prefs.get("last_global_settings")
+            last_pid = str(prefs.get("last_selected_preset_id") or "")
+            if isinstance(raw_last, dict) and raw_last:
+                restored = CompressionSettings.from_dict(raw_last)
+                restored.page_overrides = {}
+                if not visible:
+                    restored.preset_id = "custom"
+                    return CUSTOM_MANUAL_PRESET_ID, restored
+                if last_pid in vis_by_id:
+                    return last_pid, restored
+                if restored.preset_id in vis_by_id:
+                    return restored.preset_id, restored
+                fallback_id = self._fallback_visible_preset_id(vis_by_id, visible)
+                return fallback_id, restored
+
+        if not visible:
+            fallback = get_builtin_preset(DEFAULT_STARTUP_PRESET_ID).settings.clone()
+            fallback.preset_id = "custom"
+            return CUSTOM_MANUAL_PRESET_ID, fallback
+
+        target_id = self._fallback_visible_preset_id(vis_by_id, visible)
+        return target_id, vis_by_id[target_id].settings.clone()
+
+    def _fallback_visible_preset_id(
+        self, vis_by_id: dict[str, Preset], visible: list[Preset]
+    ) -> str:
+        startup_id = self.startup_preset_id()
+        if startup_id in vis_by_id:
+            return startup_id
+        if DEFAULT_STARTUP_PRESET_ID in vis_by_id:
+            return DEFAULT_STARTUP_PRESET_ID
+        return visible[0].id if visible else CUSTOM_MANUAL_PRESET_ID
+
+    # ------------------------------------------------------------------
+    # Custom Presets CRUD, Built-in Clone-and-Hide & Pack Import/Export
+    # ------------------------------------------------------------------
 
     def load_custom_presets(self) -> list[Preset]:
         if not self.presets_file.exists():
@@ -963,8 +1143,12 @@ class PresetStore:
         payload = [p.to_dict() for p in custom_presets if not p.builtin]
         self.presets_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
-    def upsert_custom_preset(self, preset: Preset) -> list[Preset]:
+    def upsert_custom_preset(
+        self, preset: Preset, *, insert_after_id: str | None = None
+    ) -> list[Preset]:
         preset.builtin = False
+        preset.settings.preset_id = preset.id
+        all_before = [p.id for p in self.list_presets(include_hidden=True)]
         customs = self.load_custom_presets()
         replaced = False
         for idx, existing in enumerate(customs):
@@ -975,36 +1159,111 @@ class PresetStore:
         if not replaced:
             customs.append(preset)
         self.save_custom_presets(customs)
+
+        if not replaced and insert_after_id and insert_after_id in all_before:
+            order = list(all_before)
+            pos = order.index(insert_after_id) + 1
+            order.insert(pos, preset.id)
+            self.set_preset_order(order)
+        elif not replaced and self.preset_order():
+            order = self.preset_order()
+            if preset.id not in order:
+                order.append(preset.id)
+                self.set_preset_order(order)
         return customs
+
+    def customize_builtin_preset(
+        self,
+        builtin_id: str,
+        *,
+        settings_override: CompressionSettings | None = None,
+        name: str | None = None,
+    ) -> Preset:
+        """Clone a built-in preset into an editable custom preset in the same slot and hide the original."""
+        bp = get_builtin_preset(builtin_id)
+        new_id = f"custom-{uuid.uuid4().hex[:8]}"
+        cloned_settings = (
+            settings_override.clone() if settings_override is not None else bp.settings.clone()
+        )
+        cloned_settings.preset_id = new_id
+        clone = Preset(
+            id=new_id,
+            name=(name.strip() if name and name.strip() else bp.name),
+            description=bp.description,
+            builtin=False,
+            settings=cloned_settings,
+        )
+        self.upsert_custom_preset(clone, insert_after_id=builtin_id)
+        self.set_builtin_visible(builtin_id, False)
+        if self.startup_preset_id() == builtin_id:
+            self.set_startup_preset_id(new_id)
+        return clone
 
     def delete_custom_preset(self, preset_id: str) -> list[Preset]:
         customs = [p for p in self.load_custom_presets() if p.id != preset_id]
         self.save_custom_presets(customs)
+        order = self.preset_order()
+        if preset_id in order:
+            self.set_preset_order([pid for pid in order if pid != preset_id])
+        if self.startup_preset_id() == preset_id:
+            self.set_startup_preset_id(DEFAULT_STARTUP_PRESET_ID)
         return customs
 
     def export_preset(self, preset: Preset, dest: Path) -> None:
         dest.write_text(json.dumps(preset.to_dict(), indent=2), encoding="utf-8")
 
-    def import_preset(self, src: Path) -> Preset:
+    def export_preset_pack(self, dest: Path, *, presets: list[Preset] | None = None) -> int:
+        """Export custom presets (plus preset order and hidden built-in IDs) into a portable JSON pack."""
+        custom_list = (
+            [p for p in presets if not p.builtin]
+            if presets is not None
+            else self.load_custom_presets()
+        )
+        payload = {
+            "format": "pdf_compressor_preset_pack",
+            "version": 1,
+            "presets": [p.to_dict() for p in custom_list],
+            "preset_order": self.preset_order(),
+            "hidden_builtin_presets": sorted(self.hidden_builtin_ids()),
+        }
+        dest.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return len(custom_list)
+
+    def import_presets(self, src: Path, *, apply_pack_layout: bool = False) -> list[Preset]:
+        """Import either a single preset JSON file, a JSON list of presets, or a preset pack JSON."""
         raw = json.loads(src.read_text(encoding="utf-8"))
-        preset = Preset.from_dict(raw, force_custom=True)
-        if any(p.id == preset.id for p in build_builtin_presets()):
-            preset.id = f"custom-{uuid.uuid4().hex[:8]}"
-        self.upsert_custom_preset(preset)
-        return preset
+        builtin_ids = {p.id for p in build_builtin_presets()}
+        items: list[dict[str, Any]] = []
+        if isinstance(raw, dict) and isinstance(raw.get("presets"), list):
+            items = [it for it in raw["presets"] if isinstance(it, dict)]
+            if apply_pack_layout:
+                if isinstance(raw.get("hidden_builtin_presets"), list):
+                    self.set_hidden_builtin_ids(raw["hidden_builtin_presets"])
+                if isinstance(raw.get("preset_order"), list):
+                    self.set_preset_order([str(x) for x in raw["preset_order"]])
+        elif isinstance(raw, list):
+            items = [it for it in raw if isinstance(it, dict)]
+        elif isinstance(raw, dict):
+            items = [raw]
+        else:
+            raise ValueError("Unsupported preset JSON structure.")
 
-    def load_preferences(self) -> dict[str, Any]:
-        if not self.prefs_file.exists():
-            return {}
-        try:
-            data = json.loads(self.prefs_file.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
-        except Exception:
-            return {}
+        if not items:
+            raise ValueError("No presets found in JSON file.")
 
-    def save_preferences(self, prefs: dict[str, Any]) -> None:
-        self.config_dir.mkdir(parents=True, exist_ok=True)
-        self.prefs_file.write_text(json.dumps(prefs, indent=2), encoding="utf-8")
+        imported: list[Preset] = []
+        for item in items:
+            preset = Preset.from_dict(item, force_custom=True)
+            if preset.id in builtin_ids:
+                preset.id = f"custom-{uuid.uuid4().hex[:8]}"
+            preset.settings.preset_id = preset.id
+            self.upsert_custom_preset(preset)
+            imported.append(preset)
+        return imported
+
+    def import_preset(self, src: Path) -> Preset:
+        imported = self.import_presets(src)
+        return imported[0]
 
 
 def format_bytes(num_bytes: int) -> str:

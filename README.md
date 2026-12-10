@@ -1,12 +1,12 @@
 # PDF Compressor (Windows Desktop + Headless CLI)
 
-A production-quality Windows desktop PDF Compressor (`v1.1.2`) built with **Python 3.11+**, **PySide6 (Qt 6)**, **pikepdf (QPDF)**, **PyMuPDF**, **Pillow (OpenJPEG + libtiff)**, and **NumPy**, with auto-detected **Ghostscript** and **`jbig2enc`** support and graceful built-in fallbacks.
+A production-quality Windows desktop PDF Compressor (`v1.1.3`) built with **Python 3.11+**, **PySide6 (Qt 6)**, **pikepdf (QPDF)**, **PyMuPDF**, **Pillow (OpenJPEG + libtiff)**, and **NumPy**, with auto-detected **Ghostscript** and **`jbig2enc`** support and graceful built-in fallbacks.
 
 ## Key Features
 
 - **Hybrid Compression Engine (`core/`)**:
   - **Lossless Optimize**: PDF 1.5+ object streams, Level-9 / Zopfli Flate stream recompression, lossless JPEG EXIF/APPn/thumbnail stripping, opaque `/SMask` elimination, duplicate image/font/ICC XObject deduplication, unreferenced `/Resources` pruning, and `/PieceInfo` & orphan cleanup with zero visual loss.
-  - **Built-in Presets**: *Lossless Optimize*, *Print / Prepress*, *Ebook / Balanced*, *Web / Screen*, *Maximum Compression (Standard)*, and *Acrobat-Style Maximum Compression* — plus custom JSON preset save/update/duplicate/import/export.
+  - **Built-in & Fully Customizable Presets**: *Lossless Optimize*, *Print / Prepress*, *Ebook / Balanced*, *Web / Screen*, *Maximum Compression (Standard)*, and *Acrobat-Style Maximum Compression* — plus a minimalist `[ Preset ▾ ] [ Save… / Update ] [ ⋯ ]` bar and **Manage Compression Presets** dialog to hide individual or all built-ins (down to pure manual `Custom Settings` mode), drag-reorder custom presets above built-ins, clone-and-hide built-ins in one click, import/export portable JSON preset packs, pin a `★` startup default, and automatically restore your last active preset and manual tweaks on launch.
   - **Acrobat-Style Maximum Compression**:
     - Intelligent automatic page classification (Born-Digital Vector vs. Scanned Text vs. **Compound Mixed Text+Color Scan** vs. Grayscale/Color Photo) with aged/yellowed paper normalization and configurable **Halftone & Photo Protection**.
     - **Hybrid 2/3-Layer MRC & ROI Photo Cutouts (`core/mrc.py`)**: Decomposes compound mixed pages into razor-sharp 300 DPI 1-bit text/stamp masks (sharing `JBIG2Globals` dictionaries with pure text pages) over a 120 DPI text-inpainted JPX/JPEG background, or tight-cropped 150 DPI photo overlays.
@@ -32,7 +32,7 @@ A production-quality Windows desktop PDF Compressor (`v1.1.2`) built with **Pyth
   - [Installation & External Tools](docs/installation.md)
   - [Architecture & Python API](docs/architecture.md)
   - [Development, Testing & Packaging](docs/development.md)
-- Latest Windows release notes & checksums: [releases/v1.1.2/RELEASE_NOTES.md](releases/v1.1.2/RELEASE_NOTES.md)
+- Latest Windows release notes & checksums: [releases/v1.1.3/RELEASE_NOTES.md](releases/v1.1.3/RELEASE_NOTES.md)
 
 ## Quick Start (Windows)
 
