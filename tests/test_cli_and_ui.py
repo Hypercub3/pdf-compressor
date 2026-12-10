@@ -1003,4 +1003,107 @@ def test_pyside6_inspector_live_settings_unified_scroll_fits_short_window(tmp_pa
     app.processEvents()
 
 
+def test_stacked_bar_chart_three_bars_and_stale_estimate(tmp_path: Path) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QPointF
+    from PySide6.QtWidgets import QApplication
+
+    from pdf_compressor.core.models import (
+        CompressionSettings,
+        JobItem,
+        SizeBreakdown,
+        SizeEstimate,
+        ToolPaths,
+    )
+    from pdf_compressor.ui.inspector_dialog import InspectorDialog, StackedBarChartWidget
+
+    app = QApplication.instance() or QApplication([])
+
+    before_bd = SizeBreakdown(
+        file_path="orig.pdf",
+        file_size=80_630_000,
+        page_count=484,
+        categories={"Images": 77_020_000, "Page Content Streams": 3_440_000, "Structure/Other": 170_000},
+    )
+    after_bd = SizeBreakdown(
+        file_path="comp.pdf",
+        file_size=71_920_000,
+        page_count=484,
+        categories={"Images": 68_520_000, "Page Content Streams": 3_360_000, "Structure/Other": 40_000},
+    )
+    est = SizeEstimate(
+        original_size=80_630_000,
+        estimated_bytes=34_890_000,
+        low_bytes=31_770_000,
+        high_bytes=38_020_000,
+        page_count=484,
+        sampled_pages=[87, 158, 294, 332, 483],
+        exact=False,
+        engine_used="ghostscript",
+        duration_sec=3.0,
+        category_estimates={"Images": 32_000_000, "Page Content Streams": 2_800_000, "Structure/Other": 90_000},
+    )
+
+    chart = StackedBarChartWidget()
+    chart.resize(760, 220)
+
+    # 1) 2-bar mode (Original + Estimated)
+    chart.set_breakdowns(before_bd, None, estimate=est, estimate_stale=False)
+    h_two = chart.minimumHeight()
+    chart.grab()
+    est_tips = [tip for _rect, tip in chart._hit_regions if "Estimated Output Size" in tip]
+    assert len(est_tips) >= 1
+    assert "Vs. Compressed" not in est_tips[0]
+
+    # 2) 3-bar mode (Original + Compressed + Estimated) expands height and includes Vs. Compressed tooltip
+    chart.set_breakdowns(before_bd, after_bd, estimate=est, estimate_stale=False)
+    h_three = chart.minimumHeight()
+    assert h_three > h_two
+    chart.grab()
+    est_regions = [(rect, tip) for rect, tip in chart._hit_regions if "Estimated Output Size" in tip]
+    assert len(est_regions) >= 1
+    assert "Vs. Compressed" in est_regions[0][1]
+    assert chart.tooltip_at(est_regions[0][0].center()) == est_regions[0][1]
+
+    # 3) Stale estimate mode surfaces stale wording in tooltip
+    chart.set_breakdowns(before_bd, after_bd, estimate=est, estimate_stale=True)
+    chart.grab()
+    stale_tips = [tip for _rect, tip in chart._hit_regions if "Estimated Output Size (Stale)" in tip]
+    assert len(stale_tips) >= 1
+
+    # 4) InspectorDialog wires 3 bars + marks estimate stale on settings mutation
+    src = tmp_path / "three_bar_src.pdf"
+    doc = fitz.open()
+    page = doc.new_page(width=400, height=500)
+    page.insert_text((40, 60), "Three-bar chart test")
+    doc.save(str(src))
+    doc.close()
+
+    job = JobItem(input_path=str(src))
+    dlg = InspectorDialog(job, CompressionSettings(), ToolPaths())
+    if dlg._analyze_worker is not None:
+        dlg._analyze_worker.wait(5000)
+    app.processEvents()
+
+    dlg._before_bd = before_bd
+    dlg._after_bd = after_bd
+    dlg._last_estimate = est
+    dlg._estimate_stale = False
+    dlg._refresh_breakdown_view()
+
+    assert dlg.chart._before is before_bd
+    assert dlg.chart._after is after_bd
+    assert dlg.chart._estimate is est
+    assert dlg.chart._estimate_stale is False
+
+    # Mutating settings marks estimate stale and updates chart
+    dlg._on_settings_mutated()
+    assert dlg._estimate_stale is True
+    assert dlg.chart._estimate_stale is True
+
+    dlg.close()
+    app.processEvents()
+
+
+
 

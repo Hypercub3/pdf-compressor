@@ -9,6 +9,7 @@ import fitz
 import numpy as np
 from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (
+    QBrush,
     QColor,
     QFont,
     QHelpEvent,
@@ -418,7 +419,7 @@ class _EstimateWorker(QThread):
 
 
 class StackedBarChartWidget(QWidget):
-    """Custom QPainter stacked horizontal bar chart comparing Before vs After PDF byte categories."""
+    """Custom QPainter stacked horizontal bar chart comparing Original, Compressed, and Estimated PDF sizes."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -426,7 +427,9 @@ class StackedBarChartWidget(QWidget):
         self.setMouseTracking(True)
         self._before: SizeBreakdown | None = None
         self._after: SizeBreakdown | None = None
-        self._after_label: str = "After"
+        self._estimate: SizeEstimate | None = None
+        self._estimate_stale: bool = False
+        self._after_label: str = "Compressed"
         self._is_estimated: bool = False
         self._is_exact_estimate: bool = False
         self._hit_regions: list[tuple[QRectF, str]] = []
@@ -436,16 +439,30 @@ class StackedBarChartWidget(QWidget):
         before: SizeBreakdown | None,
         after: SizeBreakdown | None,
         *,
-        after_label: str = "After",
+        after_label: str = "Compressed",
         is_estimated: bool = False,
         is_exact_estimate: bool = False,
+        estimate: SizeEstimate | None = None,
+        estimate_stale: bool = False,
     ) -> None:
         self._before = before
         self._after = after
+        self._estimate = estimate if (estimate is not None and not estimate.error) else None
+        self._estimate_stale = bool(estimate_stale and self._estimate is not None)
         self._after_label = after_label
         self._is_estimated = is_estimated
         self._is_exact_estimate = is_exact_estimate
         self._hit_regions.clear()
+
+        row_count = 0
+        if self._before is not None:
+            row_count = 1 + (1 if self._after is not None else 0) + (1 if self._estimate is not None else 0)
+        target_h = {0: 120, 1: 120, 2: 155, 3: 192}.get(row_count, 192)
+        if self._estimate is not None:
+            target_h += 18
+        if self.minimumHeight() != target_h:
+            self.setMinimumHeight(target_h)
+            self.updateGeometry()
         self.update()
 
     def tooltip_at(self, pos: QPointF) -> str:
@@ -456,7 +473,7 @@ class StackedBarChartWidget(QWidget):
         if self._before:
             return format_tooltip(
                 "PDF Size Breakdown Chart",
-                "Hover over any colored bar segment or legend item below to inspect exact bytes, share percentage, Before/After change, and tips for reducing that category.",
+                "Hover over any colored bar segment, the Estimated bar, or a legend item below to inspect exact bytes, share percentage, Before/After change, and tips for reducing that category.",
             )
         return ""
 
@@ -471,6 +488,54 @@ class StackedBarChartWidget(QWidget):
             return True
         return super().event(ev)
 
+    def _build_estimate_tooltip(self, est: SizeEstimate) -> str:
+        assert self._before is not None
+        orig = self._before.file_size
+        diff_orig = est.estimated_bytes - orig
+        pct_orig = (diff_orig / max(1, orig)) * 100.0
+        prefix = "" if est.exact else "~"
+
+        bullets: list[tuple[str, str]] = []
+        if est.exact:
+            bullets.append(("Projected output", f"{format_bytes(est.estimated_bytes)} (exact full-file test)"))
+        else:
+            bullets.append(
+                (
+                    "Projected output",
+                    f"~{format_bytes(est.estimated_bytes)} "
+                    f"(range {format_bytes(est.low_bytes)} – {format_bytes(est.high_bytes)})",
+                )
+            )
+        bullets.append(("Vs. Original", f"{prefix}{diff_orig:+d} B ({prefix}{format_bytes(diff_orig)}, {pct_orig:+.1f}%)"))
+        if self._after is not None:
+            diff_comp = est.estimated_bytes - self._after.file_size
+            pct_comp = (diff_comp / max(1, self._after.file_size)) * 100.0
+            bullets.append(
+                ("Vs. Compressed", f"{prefix}{format_bytes(diff_comp)} ({pct_comp:+.1f}%)")
+            )
+        sample_txt = (
+            f"All {est.page_count} page(s) in {est.duration_sec:.1f}s"
+            if est.exact
+            else f"{len(est.sampled_pages)}/{est.page_count} pages sampled in {est.duration_sec:.1f}s"
+        )
+        if est.engine_used:
+            sample_txt += f" • {est.engine_used}"
+        bullets.append(("Sampling", sample_txt))
+
+        if self._estimate_stale:
+            title = "Estimated Output Size (Stale)"
+            summary = "Settings or per-page overrides have changed since this estimate was computed."
+            tip = "Click 'Estimate Output Size' to refresh the projection with your current settings."
+        elif est.exact:
+            title = "Estimated Output Size (Exact)"
+            summary = "Exact projected output size from compressing all pages with the current settings."
+            tip = "Click 'Compress This PDF' to write this output file."
+        else:
+            title = "Estimated Output Size"
+            summary = "Projected output size and confidence interval from stratified page sampling."
+            tip = "Hatched fill distinguishes a projection from actual on-disk files. Switch to Balanced or Exact for a tighter range."
+        return format_tooltip(title, summary, bullets=bullets, tip=tip)
+
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -481,26 +546,70 @@ class StackedBarChartWidget(QWidget):
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Analyzing PDF structure...")
             return
 
+        est = self._estimate
+        has_est = est is not None
         max_bytes = max(
             1,
             self._before.file_size,
             self._after.file_size if self._after else 0,
+            est.estimated_bytes if has_est else 0,
+            est.high_bytes if (has_est and not est.exact) else 0,
         )
-        left_margin = 76
-        right_margin = 92
+        left_margin = 92
+        right_margin = 148
         bar_w = max(80, w - left_margin - right_margin)
         bar_h = 26
+        row_step = 36
 
-        def _draw_row(label: str, bd: SizeBreakdown, y: int) -> None:
-            painter.setPen(self.palette().text().color())
+        text_color = self.palette().text().color()
+        muted_color = QColor("#94A3B8")
+        track_color = QColor(148, 163, 184, 28)
+
+        def _draw_delta_pill(x: float, y: int, diff_bytes: int, orig_bytes: int, *, is_stale: bool = False) -> None:
+            pct = (diff_bytes / max(1, orig_bytes)) * 100.0
+            pill_txt = f"{pct:+.1f}%" if abs(pct) >= 0.05 else "0.0%"
+            if is_stale:
+                bg = QColor(245, 158, 11, 38)
+                fg = QColor("#F59E0B")
+            elif diff_bytes < 0:
+                bg = QColor(34, 197, 94, 38)
+                fg = QColor("#22C55E")
+            elif diff_bytes > 0:
+                bg = QColor(239, 68, 68, 38)
+                fg = QColor("#EF4444")
+            else:
+                bg = QColor(148, 163, 184, 32)
+                fg = muted_color
+
+            pill_font = QFont(self.font())
+            pill_font.setPointSizeF(8.0)
+            pill_font.setBold(True)
+            painter.setFont(pill_font)
+            pw = painter.fontMetrics().horizontalAdvance(pill_txt) + 10
+            ph = 18
+            py = y + (bar_h - ph) / 2.0
+            pill_rect = QRectF(x, py, pw, ph)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(bg)
+            painter.drawRoundedRect(pill_rect, 4.0, 4.0)
+            painter.setPen(fg)
+            painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, pill_txt)
+
+        def _draw_actual_row(label: str, bd: SizeBreakdown, y: int, *, show_delta: bool = False) -> None:
+            painter.setPen(text_color)
             font = QFont(self.font())
             font.setBold(True)
             painter.setFont(font)
             painter.drawText(
-                QRectF(6, y, left_margin - 12, bar_h),
+                QRectF(4, y, left_margin - 12, bar_h),
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
                 label,
             )
+
+            # Full-width reference track
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(track_color)
+            painter.drawRoundedRect(QRectF(left_margin, y, bar_w, bar_h), 3.0, 3.0)
 
             total_w = bar_w * (bd.file_size / max_bytes)
             cat_sum = max(1, sum(bd.categories.values()))
@@ -530,25 +639,133 @@ class StackedBarChartWidget(QWidget):
                 self._hit_regions.append((seg_rect, tip))
                 x += seg_w
 
+            painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QColor("#475569"))
             painter.drawRect(QRectF(left_margin, y, max(2.0, total_w), bar_h))
 
-            painter.setPen(self.palette().text().color())
+            # Right-side readout aligned past the full bar track
+            readout_x = left_margin + bar_w + 10
+            painter.setPen(text_color)
             font.setBold(False)
             painter.setFont(font)
+            size_txt = format_bytes(bd.file_size)
+            size_w = painter.fontMetrics().horizontalAdvance(size_txt)
             painter.drawText(
-                QRectF(left_margin + total_w + 8, y, right_margin - 10, bar_h),
+                QRectF(readout_x, y, size_w + 4, bar_h),
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                format_bytes(bd.file_size),
+                size_txt,
+            )
+            if show_delta and self._before is not None:
+                _draw_delta_pill(readout_x + size_w + 8, y, bd.file_size - self._before.file_size, self._before.file_size)
+
+        def _draw_estimate_row(estimate: SizeEstimate, y: int) -> None:
+            assert self._before is not None
+            accent = QColor("#F59E0B") if self._estimate_stale else QColor("#3B82F6")
+            label = (
+                "Est. (stale)"
+                if self._estimate_stale
+                else ("Est. (Exact)" if estimate.exact else "Estimated")
             )
 
-        _draw_row("Before", self._before, 14)
-        if self._after:
-            _draw_row(self._after_label, self._after, 50)
-            legend_y = 92
-        else:
-            legend_y = 56
+            painter.setPen(accent)
+            font = QFont(self.font())
+            font.setBold(True)
+            painter.setFont(font)
+            painter.drawText(
+                QRectF(4, y, left_margin - 12, bar_h),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+                label,
+            )
 
+            # Full-width reference track
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(track_color)
+            painter.drawRoundedRect(QRectF(left_margin, y, bar_w, bar_h), 3.0, 3.0)
+
+            est_w = max(2.0, bar_w * (estimate.estimated_bytes / max_bytes))
+            bar_rect = QRectF(left_margin, y, est_w, bar_h)
+
+            # Soft translucent fill + diagonal hatch pattern
+            base_tint = QColor(accent.red(), accent.green(), accent.blue(), 26 if self._estimate_stale else 42)
+            painter.fillRect(bar_rect, base_tint)
+            hatch_color = QColor(accent.red(), accent.green(), accent.blue(), 80 if self._estimate_stale else 115)
+            painter.fillRect(bar_rect, QBrush(hatch_color, Qt.BrushStyle.BDiagPattern))
+
+            # Dashed outline
+            dash_pen = QPen(accent, 1.3, Qt.PenStyle.DashLine)
+            painter.setPen(dash_pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(bar_rect)
+
+            # Confidence interval whisker (|---●---|) when sampled
+            whisker_right_x = left_margin + est_w
+            if not estimate.exact and estimate.high_bytes > estimate.low_bytes:
+                low_x = left_margin + bar_w * (estimate.low_bytes / max_bytes)
+                high_x = left_margin + bar_w * (estimate.high_bytes / max_bytes)
+                mid_x = left_margin + est_w
+                mid_y = y + bar_h / 2.0
+                whisker_right_x = max(whisker_right_x, high_x)
+
+                whisker_pen = QPen(text_color, 1.6)
+                painter.setPen(whisker_pen)
+                painter.drawLine(QPointF(low_x, mid_y), QPointF(high_x, mid_y))
+                painter.drawLine(QPointF(low_x, mid_y - 5.0), QPointF(low_x, mid_y + 5.0))
+                painter.drawLine(QPointF(high_x, mid_y - 5.0), QPointF(high_x, mid_y + 5.0))
+
+                painter.setBrush(text_color)
+                painter.drawEllipse(QPointF(mid_x, mid_y), 3.2, 3.2)
+
+                # Inline range label in remaining open track if space allows
+                range_txt = f"{format_bytes(estimate.low_bytes)}–{format_bytes(estimate.high_bytes)}"
+                range_font = QFont(self.font())
+                range_font.setPointSizeF(8.0)
+                painter.setFont(range_font)
+                range_w = painter.fontMetrics().horizontalAdvance(range_txt)
+                if whisker_right_x + 10 + range_w < left_margin + bar_w - 4:
+                    painter.setPen(muted_color)
+                    painter.drawText(
+                        QRectF(whisker_right_x + 10, y, range_w + 4, bar_h),
+                        Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                        range_txt,
+                    )
+
+            # Right-side readout + savings pill
+            readout_x = left_margin + bar_w + 10
+            painter.setPen(text_color)
+            font.setBold(False)
+            painter.setFont(font)
+            prefix = "" if estimate.exact else "~"
+            size_txt = f"{prefix}{format_bytes(estimate.estimated_bytes)}"
+            size_w = painter.fontMetrics().horizontalAdvance(size_txt)
+            painter.drawText(
+                QRectF(readout_x, y, size_w + 4, bar_h),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                size_txt,
+            )
+            _draw_delta_pill(
+                readout_x + size_w + 8,
+                y,
+                estimate.estimated_bytes - self._before.file_size,
+                self._before.file_size,
+                is_stale=self._estimate_stale,
+            )
+
+            # Register hover hit region for the entire estimate bar + readout
+            est_hit = QRectF(left_margin, y, bar_w + right_margin - 4, bar_h)
+            self._hit_regions.append((est_hit, self._build_estimate_tooltip(estimate)))
+
+        cur_y = 12
+        _draw_actual_row("Original", self._before, cur_y, show_delta=False)
+        cur_y += row_step
+        if self._after is not None:
+            _draw_actual_row(self._after_label, self._after, cur_y, show_delta=True)
+            cur_y += row_step
+        if has_est:
+            assert est is not None
+            _draw_estimate_row(est, cur_y)
+            cur_y += row_step
+
+        legend_y = cur_y + 6
         lx = 12
         ly = legend_y
         small_font = QFont(self.font())
@@ -564,7 +781,7 @@ class StackedBarChartWidget(QWidget):
                 lx = 12
                 ly += 20
             painter.fillRect(QRectF(lx, ly + 3, 11, 11), QColor(CATEGORY_COLORS.get(cat, "#64748B")))
-            painter.setPen(self.palette().text().color())
+            painter.setPen(text_color)
             painter.drawText(QRectF(lx + 15, ly, tw - 15, 18), Qt.AlignmentFlag.AlignVCenter, short)
             leg_tip = build_breakdown_category_tooltip(
                 cat,
@@ -578,6 +795,46 @@ class StackedBarChartWidget(QWidget):
             )
             self._hit_regions.append((QRectF(lx, ly, tw, 18), leg_tip))
             lx += tw
+
+        if has_est:
+            assert est is not None
+            proj_label = "Projected (stale)" if self._estimate_stale else "Projected (± range)"
+            tw = fm.horizontalAdvance(proj_label) + 26
+            if lx + tw > w - 10:
+                lx = 12
+                ly += 20
+            accent = QColor("#F59E0B") if self._estimate_stale else QColor("#3B82F6")
+            sw_rect = QRectF(lx, ly + 3, 11, 11)
+            painter.fillRect(sw_rect, QColor(accent.red(), accent.green(), accent.blue(), 42))
+            painter.fillRect(sw_rect, QBrush(accent, Qt.BrushStyle.BDiagPattern))
+            painter.setPen(QPen(accent, 1.0, Qt.PenStyle.DashLine))
+            painter.drawRect(sw_rect)
+            painter.setPen(text_color)
+            painter.drawText(QRectF(lx + 15, ly, tw - 15, 18), Qt.AlignmentFlag.AlignVCenter, proj_label)
+            self._hit_regions.append((QRectF(lx, ly, tw, 18), self._build_estimate_tooltip(est)))
+
+            # Compact estimate metadata strip below legend
+            meta_y = ly + 20
+            meta_parts: list[str] = []
+            if est.exact:
+                meta_parts.append(f"All {est.page_count} page(s) tested in {est.duration_sec:.1f}s")
+            else:
+                meta_parts.append(f"{len(est.sampled_pages)}/{est.page_count} pages sampled in {est.duration_sec:.1f}s")
+            if est.engine_used:
+                meta_parts.append(est.engine_used)
+            meta_txt = "  •  ".join(meta_parts)
+            painter.setPen(muted_color)
+            painter.drawText(QRectF(12, meta_y, max(80, w - 24), 16), Qt.AlignmentFlag.AlignVCenter, meta_txt)
+            if self._estimate_stale:
+                stale_txt = "Settings changed — click 'Estimate Output Size' to refresh"
+                meta_w = fm.horizontalAdvance(meta_txt) + 16
+                if 12 + meta_w + fm.horizontalAdvance(stale_txt) < w - 12:
+                    painter.setPen(QColor("#F59E0B"))
+                    painter.drawText(
+                        QRectF(12 + meta_w, meta_y, w - 24 - meta_w, 16),
+                        Qt.AlignmentFlag.AlignVCenter,
+                        stale_txt,
+                    )
 
 
 class VisualCompareCanvas(QWidget):
@@ -979,6 +1236,7 @@ class InspectorDialog(QDialog):
         self._before_bd: SizeBreakdown | None = None
         self._after_bd: SizeBreakdown | None = None
         self._last_estimate: SizeEstimate | None = None
+        self._estimate_stale: bool = False
         self._analyze_worker: _AnalyzeWorker | None = None
         self._preview_worker: _SinglePagePreviewWorker | None = None
         self._estimate_worker: _EstimateWorker | None = None
@@ -1447,6 +1705,7 @@ class InspectorDialog(QDialog):
         self._before_bd = None
         self._after_bd = None
         self._last_estimate = None
+        self._estimate_stale = False
 
         self._close_preview_and_pinned_docs()
         self._close_main_docs()
@@ -1842,10 +2101,12 @@ class InspectorDialog(QDialog):
         if self._last_estimate is not None and not (
             self._estimate_worker and self._estimate_worker.isRunning()
         ):
+            self._estimate_stale = True
             self.lbl_estimate_detail.setText(
                 "Settings changed — click 'Estimate Output Size' to refresh."
             )
             self.lbl_estimate_detail.setVisible(True)
+            self._refresh_breakdown_view()
 
         if self.chk_auto_preview.isChecked():
             self.lbl_preview_info.setText("Settings changed — updating preview...")
@@ -2133,17 +2394,19 @@ class InspectorDialog(QDialog):
         if before is None:
             return
 
-        after = self._after_bd
+        actual_after = self._after_bd
+        after = actual_after
         is_estimated_view = False
         est = self._last_estimate
-        if after is None and est is not None and not est.error:
-            after = est.to_projected_breakdown(self.job.input_path)
+        valid_est = est if (est is not None and not est.error) else None
+        if after is None and valid_est is not None:
+            after = valid_est.to_projected_breakdown(self.job.input_path)
             is_estimated_view = True
 
         after_label = "After"
-        is_exact_est = bool(is_estimated_view and est is not None and est.exact)
-        if is_estimated_view and est is not None:
-            after_label = "Est. (Exact)" if est.exact else "Est. After"
+        is_exact_est = bool(is_estimated_view and valid_est is not None and valid_est.exact)
+        if is_estimated_view and valid_est is not None:
+            after_label = "Est. (Exact)" if valid_est.exact else "Est. After"
             self.bd_table.setHorizontalHeaderLabels(
                 ["Category", "Before", "Before %", after_label, "Est. Delta"]
             )
@@ -2158,10 +2421,12 @@ class InspectorDialog(QDialog):
 
         self.chart.set_breakdowns(
             before,
-            after,
-            after_label=after_label,
+            actual_after,
+            after_label="Compressed",
             is_estimated=is_estimated_view,
-            is_exact_estimate=is_exact_est,
+            is_exact_estimate=bool(valid_est is not None and valid_est.exact),
+            estimate=valid_est,
+            estimate_stale=self._estimate_stale,
         )
 
         b_total = max(1, before.file_size)
@@ -2340,10 +2605,12 @@ class InspectorDialog(QDialog):
         if self._last_estimate is not None and not (
             self._estimate_worker and self._estimate_worker.isRunning()
         ):
+            self._estimate_stale = True
             self.lbl_estimate_detail.setText(
                 "Per-page overrides changed — click 'Estimate Output Size' to refresh."
             )
             self.lbl_estimate_detail.setVisible(True)
+            self._refresh_breakdown_view()
         if self.chk_auto_preview.isChecked():
             self._auto_preview_timer.start()
 
@@ -2429,6 +2696,7 @@ class InspectorDialog(QDialog):
             return
 
         self._last_estimate = est
+        self._estimate_stale = False
         saved_b = est.estimated_savings_bytes
         saved_pct = est.estimated_savings_percent
         if saved_b >= 0:
