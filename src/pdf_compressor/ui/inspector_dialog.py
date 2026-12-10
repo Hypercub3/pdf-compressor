@@ -70,6 +70,7 @@ from pdf_compressor.core.models import (
     PageOverride,
     PhotoCodec,
     Preset,
+    PresetStore,
     SizeBreakdown,
     SizeEstimate,
     ToolPaths,
@@ -78,10 +79,8 @@ from pdf_compressor.core.models import (
 )
 from pdf_compressor.core.tools import CancellationToken, CancelledError
 from pdf_compressor.ui.settings_panel import (
-    _configure_form,
+    SettingsPanel,
     _make_combo_compact,
-    _make_slider_row,
-    _wrap_scroll,
 )
 from pdf_compressor.ui.theme import CATEGORY_COLORS
 from pdf_compressor.ui.tooltips import (
@@ -925,391 +924,6 @@ def _render_fitz_page_to_pixmap(doc: fitz.Document, page_index: int, dpi: int = 
     return QPixmap.fromImage(img)
 
 
-class _LiveTuningDrawer(QWidget):
-    """Collapsible compact compression settings sidebar inside the Inspector (supports Global or This-File-Only scope)."""
-
-    settings_edited = Signal(object)  # CompressionSettings
-    preset_selected = Signal(str)  # preset_id
-    edit_scope_changed = Signal(str)  # "global" | "file"
-
-    def __init__(self, presets: list[Preset], parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._presets: list[Preset] = list(presets)
-        self._base_settings = CompressionSettings()
-        self._loading = False
-        self.setMinimumWidth(320)
-        self.setMaximumWidth(380)
-
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(2, 0, 0, 0)
-        outer.setSpacing(6)
-
-        inner = QWidget()
-        lay = QVBoxLayout(inner)
-        lay.setContentsMargins(6, 6, 6, 6)
-        lay.setSpacing(8)
-
-        # ---- Preset & Engine ----
-        g_top = QGroupBox("Preset && Engine")
-        set_tooltip(g_top, SETTINGS_TOOLTIPS["combo_preset"])
-        ft = QFormLayout(g_top)
-        ft.setContentsMargins(8, 8, 8, 8)
-        _configure_form(ft)
-
-        self.combo_edit_scope = QComboBox()
-        self.combo_edit_scope.addItem("Global Settings", "global")
-        self.combo_edit_scope.addItem("This File Only (Override)", "file")
-        set_combo_item_tooltips(self.combo_edit_scope, EDIT_SCOPE_ITEM_TOOLTIPS)
-        _make_combo_compact(self.combo_edit_scope, min_chars=8)
-
-        self.combo_preset = QComboBox()
-        set_tooltip(self.combo_preset, SETTINGS_TOOLTIPS["combo_preset"])
-        self.combo_engine = QComboBox()
-        self.combo_engine.addItem("Auto (Ghostscript / Python)", EngineKind.AUTO)
-        self.combo_engine.addItem("Acrobat-Style Maximum Hybrid", EngineKind.ACROBAT_MAX)
-        self.combo_engine.addItem("Ghostscript (pdfwrite)", EngineKind.GHOSTSCRIPT)
-        self.combo_engine.addItem("Python (pikepdf + Pillow)", EngineKind.PYTHON)
-        set_combo_item_tooltips(self.combo_engine, ENGINE_ITEM_TOOLTIPS)
-        _make_combo_compact(self.combo_engine, min_chars=8)
-
-        ft.addRow("Edit Scope:", self.combo_edit_scope)
-        ft.addRow("Preset:", self.combo_preset)
-        ft.addRow("Engine:", self.combo_engine)
-        set_row_tooltip(ft, self.combo_edit_scope, INSPECTOR_TOOLTIPS["combo_edit_scope"])
-        set_row_tooltip(ft, self.combo_preset, SETTINGS_TOOLTIPS["combo_preset"])
-        set_row_tooltip(ft, self.combo_engine, SETTINGS_TOOLTIPS["engine"])
-        lay.addWidget(g_top)
-
-        # ---- Standard Image Controls ----
-        g_img = QGroupBox("Images")
-        set_tooltip(g_img, SETTINGS_TOOLTIPS["g_img_std"])
-        fi = QFormLayout(g_img)
-        fi.setContentsMargins(8, 8, 8, 8)
-        _configure_form(fi)
-
-        self.chk_downsample = QCheckBox("Enable image downsampling")
-        set_tooltip(self.chk_downsample, SETTINGS_TOOLTIPS["chk_downsample"])
-
-        self.spin_color_dpi = QSpinBox()
-        self.spin_color_dpi.setRange(36, 1200)
-        self.spin_color_dpi.setSingleStep(10)
-        self.spin_color_dpi.setSuffix(" DPI")
-
-        self.combo_img_codec = QComboBox()
-        self.combo_img_codec.addItem("Auto (Photo JPEG / UI Indexed Shootout)", ImageCodec.AUTO)
-        self.combo_img_codec.addItem("JPEG (/DCTDecode Progressive)", ImageCodec.JPEG)
-        self.combo_img_codec.addItem("JPEG 2000 (/JPXDecode)", ImageCodec.JPX)
-        self.combo_img_codec.addItem("Indexed Flate (UI / Diagrams)", ImageCodec.INDEXED_FLATE)
-        self.combo_img_codec.addItem("Flate / Lossless (PNG Predictor 15)", ImageCodec.FLATE)
-        self.combo_img_codec.addItem("JBIG2", ImageCodec.JBIG2)
-        set_combo_item_tooltips(self.combo_img_codec, IMAGE_CODEC_ITEM_TOOLTIPS)
-        _make_combo_compact(self.combo_img_codec, min_chars=8)
-
-        q_row, self.slider_quality, self.spin_quality = _make_slider_row(1, 100, 75, spin_width=44)
-
-        self.spin_ssim_floor = QDoubleSpinBox()
-        self.spin_ssim_floor.setRange(0.0, 0.99)
-        self.spin_ssim_floor.setSingleStep(0.02)
-        self.spin_ssim_floor.setDecimals(2)
-        self.spin_ssim_floor.setSpecialValueText("Off (Fixed)")
-
-        self.combo_color_conv = QComboBox()
-        self.combo_color_conv.addItem("Original (Unchanged)", ColorConversion.ORIGINAL)
-        self.combo_color_conv.addItem("Convert to sRGB", ColorConversion.SRGB)
-        self.combo_color_conv.addItem("Convert to Grayscale", ColorConversion.GRAYSCALE)
-        self.combo_color_conv.addItem("Convert to Monochrome B&W", ColorConversion.MONOCHROME)
-        set_combo_item_tooltips(self.combo_color_conv, COLOR_CONV_ITEM_TOOLTIPS)
-        _make_combo_compact(self.combo_color_conv, min_chars=8)
-
-        self.chk_auto_gray = QCheckBox("Auto-demote neutral RGB to Grayscale")
-        set_tooltip(self.chk_auto_gray, SETTINGS_TOOLTIPS["chk_auto_gray"])
-
-        fi.addRow(self.chk_downsample)
-        fi.addRow("Image DPI:", self.spin_color_dpi)
-        fi.addRow("Codec:", self.combo_img_codec)
-        fi.addRow("Quality:", q_row)
-        fi.addRow("SSIM Floor:", self.spin_ssim_floor)
-        fi.addRow("Color:", self.combo_color_conv)
-        fi.addRow(self.chk_auto_gray)
-
-        set_row_tooltip(fi, self.spin_color_dpi, SETTINGS_TOOLTIPS["color_dpi"])
-        set_row_tooltip(fi, self.combo_img_codec, SETTINGS_TOOLTIPS["img_codec"])
-        set_row_tooltip(fi, q_row, SETTINGS_TOOLTIPS["quality"])
-        set_row_tooltip(fi, self.spin_ssim_floor, SETTINGS_TOOLTIPS["ssim_floor"])
-        set_row_tooltip(fi, self.combo_color_conv, SETTINGS_TOOLTIPS["color_conv"])
-        lay.addWidget(g_img)
-
-        # ---- Acrobat-Max Hybrid Controls ----
-        self.group_hybrid = QGroupBox("Acrobat-Max (1-Bit, MRC && Photos)")
-        set_tooltip(self.group_hybrid, SETTINGS_TOOLTIPS["g_bin"])
-        fh = QFormLayout(self.group_hybrid)
-        fh.setContentsMargins(8, 8, 8, 8)
-        _configure_form(fh)
-
-        self.combo_mono_mode = QComboBox()
-        self.combo_mono_mode.addItem("Auto (Intelligent)", MonoConversionMode.AUTO)
-        self.combo_mono_mode.addItem("Force All Scans", MonoConversionMode.FORCE_ALL_SCANS)
-        self.combo_mono_mode.addItem("Off (Keep Color/Gray)", MonoConversionMode.OFF)
-        set_combo_item_tooltips(self.combo_mono_mode, MONO_MODE_ITEM_TOOLTIPS)
-        _make_combo_compact(self.combo_mono_mode, min_chars=8)
-
-        self.combo_mono_codec = QComboBox()
-        self.combo_mono_codec.addItem("Auto (Smart 1-Bit)", MonoCodec.AUTO)
-        self.combo_mono_codec.addItem("JBIG2", MonoCodec.JBIG2)
-        self.combo_mono_codec.addItem("CCITT Group 4 Only", MonoCodec.CCITT)
-        set_combo_item_tooltips(self.combo_mono_codec, MONO_CODEC_ITEM_TOOLTIPS)
-        _make_combo_compact(self.combo_mono_codec, min_chars=8)
-
-        self.spin_text_dpi = QSpinBox()
-        self.spin_text_dpi.setRange(150, 600)
-        self.spin_text_dpi.setSingleStep(50)
-        self.spin_text_dpi.setSuffix(" DPI")
-
-        self.combo_bin_method = QComboBox()
-        self.combo_bin_method.addItem("Auto (Sauvola / Otsu)", BinarizeMethod.AUTO)
-        self.combo_bin_method.addItem("Sauvola (Local Adaptive)", BinarizeMethod.SAUVOLA)
-        self.combo_bin_method.addItem("Otsu (Global)", BinarizeMethod.OTSU)
-        self.combo_bin_method.addItem("Fixed Threshold", BinarizeMethod.FIXED)
-        set_combo_item_tooltips(self.combo_bin_method, BINARIZE_METHOD_ITEM_TOOLTIPS)
-        _make_combo_compact(self.combo_bin_method, min_chars=8)
-
-        ft_row, self.slider_fixed_thresh, self.spin_fixed_thresh = _make_slider_row(
-            20, 240, 160, spin_width=44
-        )
-        bias_row, self.slider_darkness, self.spin_darkness = _make_slider_row(
-            -100, 100, 0, suffix="%", signed=True, spin_width=50
-        )
-        hp_row, self.slider_halftone, self.spin_halftone = _make_slider_row(
-            0, 100, 55, suffix="%", spin_width=46
-        )
-
-        self.combo_mixed_mode = QComboBox()
-        self.combo_mixed_mode.addItem("Auto (Hybrid MRC / ROI Cutout)", MixedPageMode.AUTO)
-        self.combo_mixed_mode.addItem("Hybrid 2/3-Layer MRC", MixedPageMode.MRC)
-        self.combo_mixed_mode.addItem("1-Bit Base + Photo ROI Cutouts", MixedPageMode.ROI_CUTOUT)
-        self.combo_mixed_mode.addItem("Off (Whole-Page Photo)", MixedPageMode.OFF)
-        set_combo_item_tooltips(self.combo_mixed_mode, MIXED_MODE_ITEM_TOOLTIPS)
-        _make_combo_compact(self.combo_mixed_mode, min_chars=8)
-
-        self.spin_mrc_bg_dpi = QSpinBox()
-        self.spin_mrc_bg_dpi.setRange(72, 250)
-        self.spin_mrc_bg_dpi.setSingleStep(10)
-        self.spin_mrc_bg_dpi.setSuffix(" DPI")
-
-        self.spin_photo_dpi = QSpinBox()
-        self.spin_photo_dpi.setRange(72, 300)
-        self.spin_photo_dpi.setSingleStep(10)
-        self.spin_photo_dpi.setSuffix(" DPI")
-
-        self.combo_photo_codec = QComboBox()
-        self.combo_photo_codec.addItem("JPEG 2000 (/JPXDecode)", PhotoCodec.JPX)
-        self.combo_photo_codec.addItem("JPEG (/DCTDecode)", PhotoCodec.JPEG)
-        set_combo_item_tooltips(self.combo_photo_codec, PHOTO_CODEC_ITEM_TOOLTIPS)
-        _make_combo_compact(self.combo_photo_codec, min_chars=8)
-
-        pq_row, self.slider_photo_quality, self.spin_photo_quality = _make_slider_row(
-            1, 100, 70, spin_width=44
-        )
-
-        fh.addRow("1-Bit Mode:", self.combo_mono_mode)
-        fh.addRow("1-Bit Codec:", self.combo_mono_codec)
-        fh.addRow("Text DPI:", self.spin_text_dpi)
-        fh.addRow("Binarize:", self.combo_bin_method)
-        fh.addRow("Fixed Thr:", ft_row)
-        fh.addRow("Darkness:", bias_row)
-        fh.addRow("Photo Prot:", hp_row)
-        fh.addRow("Mixed Mode:", self.combo_mixed_mode)
-        fh.addRow("MRC BG DPI:", self.spin_mrc_bg_dpi)
-        fh.addRow("Photo DPI:", self.spin_photo_dpi)
-        fh.addRow("Photo Codec:", self.combo_photo_codec)
-        fh.addRow("Photo Qual:", pq_row)
-
-        set_row_tooltip(fh, self.combo_mono_mode, SETTINGS_TOOLTIPS["mono_mode"])
-        set_row_tooltip(fh, self.combo_mono_codec, SETTINGS_TOOLTIPS["mono_codec"])
-        set_row_tooltip(fh, self.spin_text_dpi, SETTINGS_TOOLTIPS["text_dpi"])
-        set_row_tooltip(fh, self.combo_bin_method, SETTINGS_TOOLTIPS["bin_method"])
-        set_row_tooltip(fh, ft_row, SETTINGS_TOOLTIPS["fixed_thresh"])
-        set_row_tooltip(fh, bias_row, SETTINGS_TOOLTIPS["darkness_bias"])
-        set_row_tooltip(fh, hp_row, SETTINGS_TOOLTIPS["halftone_protect"])
-        set_row_tooltip(fh, self.combo_mixed_mode, SETTINGS_TOOLTIPS["mixed_mode"])
-        set_row_tooltip(fh, self.spin_mrc_bg_dpi, SETTINGS_TOOLTIPS["mrc_bg_dpi"])
-        set_row_tooltip(fh, self.spin_photo_dpi, SETTINGS_TOOLTIPS["photo_dpi"])
-        set_row_tooltip(fh, self.combo_photo_codec, SETTINGS_TOOLTIPS["photo_codec"])
-        set_row_tooltip(fh, pq_row, SETTINGS_TOOLTIPS["photo_quality"])
-        lay.addWidget(self.group_hybrid)
-        lay.addStretch()
-
-        outer.addWidget(_wrap_scroll(inner))
-
-        self.set_presets(self._presets)
-        self._connect_signals()
-
-    def set_presets(self, presets: list[Preset]) -> None:
-        self._presets = list(presets)
-        cur_id = self.combo_preset.currentData()
-        self._loading = True
-        try:
-            self.combo_preset.clear()
-            for idx, p in enumerate(self._presets):
-                label = p.name if p.builtin else f"{p.name} (Custom)"
-                self.combo_preset.addItem(label, p.id)
-                self.combo_preset.setItemData(idx, build_preset_tooltip(p), Qt.ItemDataRole.ToolTipRole)
-            _make_combo_compact(self.combo_preset, min_chars=8)
-            if cur_id:
-                self._set_combo(self.combo_preset, cur_id)
-        finally:
-            self._loading = False
-
-    def set_edit_scope(self, scope: str) -> None:
-        self._loading = True
-        try:
-            self._set_combo(self.combo_edit_scope, "file" if scope == "file" else "global")
-        finally:
-            self._loading = False
-
-    def edit_scope(self) -> str:
-        return str(self.combo_edit_scope.currentData() or "global")
-
-    def _connect_signals(self) -> None:
-        self.combo_edit_scope.currentIndexChanged.connect(self._on_scope_changed)
-        self.combo_preset.currentIndexChanged.connect(self._on_preset_changed)
-        for combo in (
-            self.combo_engine,
-            self.combo_img_codec,
-            self.combo_color_conv,
-            self.combo_mono_mode,
-            self.combo_mono_codec,
-            self.combo_bin_method,
-            self.combo_mixed_mode,
-            self.combo_photo_codec,
-        ):
-            combo.currentIndexChanged.connect(self._on_control_edited)
-        for spin in (
-            self.spin_color_dpi,
-            self.spin_ssim_floor,
-            self.spin_text_dpi,
-            self.spin_mrc_bg_dpi,
-            self.spin_photo_dpi,
-        ):
-            spin.valueChanged.connect(self._on_control_edited)
-        for slider in (
-            self.slider_quality,
-            self.slider_fixed_thresh,
-            self.slider_darkness,
-            self.slider_halftone,
-            self.slider_photo_quality,
-        ):
-            slider.valueChanged.connect(self._on_control_edited)
-        for chk in (self.chk_downsample, self.chk_auto_gray):
-            chk.toggled.connect(self._on_control_edited)
-
-    @staticmethod
-    def _set_combo(combo: QComboBox, value: object) -> None:
-        for i in range(combo.count()):
-            if combo.itemData(i) == value:
-                combo.setCurrentIndex(i)
-                return
-
-    def _sync_enabled(self) -> None:
-        is_acrobat = (self.combo_engine.currentData() or EngineKind.AUTO) == EngineKind.ACROBAT_MAX
-        self.group_hybrid.setEnabled(is_acrobat)
-        self.spin_color_dpi.setEnabled(self.chk_downsample.isChecked())
-        bin_fixed = is_acrobat and (self.combo_bin_method.currentData() == BinarizeMethod.FIXED)
-        self.slider_fixed_thresh.setEnabled(bin_fixed)
-        self.spin_fixed_thresh.setEnabled(bin_fixed)
-        mrc_on = is_acrobat and (self.combo_mixed_mode.currentData() != MixedPageMode.OFF)
-        self.spin_mrc_bg_dpi.setEnabled(mrc_on)
-
-    def load_settings(self, s: CompressionSettings) -> None:
-        self._base_settings = s.clone()
-        self._loading = True
-        try:
-            self._set_combo(self.combo_preset, s.preset_id)
-            self._set_combo(self.combo_engine, s.engine)
-            self.chk_downsample.setChecked(s.images.enable_downsample)
-            self.spin_color_dpi.setValue(s.images.color_dpi)
-            self._set_combo(self.combo_img_codec, s.images.codec)
-            self.slider_quality.setValue(s.images.quality)
-            self.spin_ssim_floor.setValue(s.images.ssim_floor)
-            self._set_combo(self.combo_color_conv, s.images.color_conversion)
-            self.chk_auto_gray.setChecked(s.images.auto_grayscale_neutral)
-
-            self._set_combo(self.combo_mono_mode, s.mono.mode)
-            self._set_combo(self.combo_mono_codec, s.mono.mono_codec)
-            self.spin_text_dpi.setValue(s.mono.text_dpi)
-            self._set_combo(self.combo_bin_method, s.mono.binarize_method)
-            self.slider_fixed_thresh.setValue(s.mono.fixed_threshold)
-            self.slider_darkness.setValue(int(round(s.mono.darkness_bias * 100)))
-            self.slider_halftone.setValue(int(round(s.mono.halftone_protection * 100)))
-            self._set_combo(self.combo_mixed_mode, s.mono.mixed_mode)
-            self.spin_mrc_bg_dpi.setValue(s.mono.mrc_bg_dpi)
-            self.spin_photo_dpi.setValue(s.mono.photo_dpi)
-            self._set_combo(self.combo_photo_codec, s.mono.photo_codec)
-            self.slider_photo_quality.setValue(s.mono.photo_quality)
-            self._sync_enabled()
-        finally:
-            self._loading = False
-
-    def collect_merged_settings(self) -> CompressionSettings:
-        s = self._base_settings.clone()
-        s.engine = EngineKind(self.combo_engine.currentData() or EngineKind.AUTO)
-        s.images.enable_downsample = self.chk_downsample.isChecked()
-        new_dpi = int(self.spin_color_dpi.value())
-        if new_dpi != s.images.color_dpi:
-            s.images.color_dpi = new_dpi
-            s.images.gray_dpi = new_dpi
-            s.images.color_threshold_dpi = max(new_dpi, int(round(new_dpi * 1.5)))
-            s.images.gray_threshold_dpi = max(new_dpi, int(round(new_dpi * 1.5)))
-        s.images.codec = ImageCodec(self.combo_img_codec.currentData() or ImageCodec.AUTO)
-        s.images.quality = int(self.slider_quality.value())
-        s.images.ssim_floor = float(self.spin_ssim_floor.value())
-        s.images.color_conversion = ColorConversion(
-            self.combo_color_conv.currentData() or ColorConversion.ORIGINAL
-        )
-        s.images.auto_grayscale_neutral = self.chk_auto_gray.isChecked()
-
-        s.mono.mode = MonoConversionMode(self.combo_mono_mode.currentData() or MonoConversionMode.AUTO)
-        s.mono.mono_codec = MonoCodec(self.combo_mono_codec.currentData() or MonoCodec.AUTO)
-        s.mono.text_dpi = int(self.spin_text_dpi.value())
-        s.mono.binarize_method = BinarizeMethod(
-            self.combo_bin_method.currentData() or BinarizeMethod.AUTO
-        )
-        s.mono.fixed_threshold = int(self.slider_fixed_thresh.value())
-        s.mono.darkness_bias = self.slider_darkness.value() / 100.0
-        s.mono.halftone_protection = self.slider_halftone.value() / 100.0
-        s.mono.mixed_mode = MixedPageMode(self.combo_mixed_mode.currentData() or MixedPageMode.AUTO)
-        s.mono.mrc_bg_dpi = int(self.spin_mrc_bg_dpi.value())
-        s.mono.photo_dpi = int(self.spin_photo_dpi.value())
-        s.mono.photo_codec = PhotoCodec(self.combo_photo_codec.currentData() or PhotoCodec.JPX)
-        s.mono.photo_quality = int(self.slider_photo_quality.value())
-        self._base_settings = s.clone()
-        return s
-
-    def _on_scope_changed(self) -> None:
-        if self._loading:
-            return
-        self.edit_scope_changed.emit(self.edit_scope())
-
-    def _on_preset_changed(self) -> None:
-        if self._loading:
-            return
-        pid = self.combo_preset.currentData()
-        if not pid:
-            return
-        for p in self._presets:
-            if p.id == pid:
-                self.load_settings(p.settings)
-                self.preset_selected.emit(str(pid))
-                self.settings_edited.emit(p.settings.clone())
-                return
-
-    def _on_control_edited(self, *_args: object) -> None:
-        if self._loading:
-            return
-        self._sync_enabled()
-        self.settings_edited.emit(self.collect_merged_settings())
-
-
 class InspectorDialog(QDialog):
     """Before/After Size Breakdown & Interactive Visual Diff Inspector with Live Tuning, PDF Switcher, and Per-Page Overrides."""
 
@@ -1317,6 +931,7 @@ class InspectorDialog(QDialog):
     file_override_updated = Signal(str, object, str)  # (job_id, CompressionSettings | None, override_label)
     settings_edited = Signal(object)  # CompressionSettings
     preset_selected = Signal(str)  # preset_id
+    presets_changed = Signal()
     active_job_changed = Signal(str)  # job_id
     open_pdf_requested = Signal(str)  # file_path
     compress_job_requested = Signal(str)  # job_id
@@ -1330,13 +945,17 @@ class InspectorDialog(QDialog):
         *,
         jobs: list[JobItem] | None = None,
         presets: list[Preset] | None = None,
+        preset_store: PresetStore | None = None,
     ) -> None:
         super().__init__(parent)
         self.job = job
         self._jobs: list[JobItem] = list(jobs) if jobs else [job]
         if not any(j.id == job.id for j in self._jobs):
             self._jobs.insert(0, job)
+        self._preset_store = preset_store or PresetStore()
         self._global_settings = settings.clone()
+        self._edit_scope: str = "file" if job.settings_override is not None else "global"
+        self._syncing_drawer = False
         self.settings = (
             job.settings_override.clone()
             if job.settings_override is not None
@@ -1382,15 +1001,16 @@ class InspectorDialog(QDialog):
         self._zoom_rerender_timer.timeout.connect(self._maybe_rerender_for_zoom)
 
         self.setWindowTitle(f"PDF Inspector — {Path(job.input_path).name}")
-        self.resize(1200, 780)
+        self.resize(1280, 780)
 
         root = QVBoxLayout(self)
         root.setSpacing(6)
 
         root.addLayout(self._build_file_switcher_bar())
-        root.addWidget(self._build_estimate_bar())
 
-        # Main splitter: Left = Inspector Tabs, Right = Collapsible Live Settings Drawer
+        self._estimate_controls = self._build_estimate_controls()
+
+        # Main splitter: Left = Inspector Tabs (with Estimate Controls in corner), Right = Collapsible Full SettingsPanel Drawer
         self._main_splitter = QSplitter(Qt.Orientation.Horizontal)
 
         self.tabs = QTabWidget()
@@ -1399,23 +1019,63 @@ class InspectorDialog(QDialog):
         self.tabs.tabBar().setToolTipDuration(TOOLTIP_PERSIST_MS)
         for idx, tip in INSPECTOR_TAB_TOOLTIPS.items():
             self.tabs.setTabToolTip(idx, tip)
+        self.tabs.setCornerWidget(self._estimate_controls, Qt.Corner.TopRightCorner)
         self._main_splitter.addWidget(self.tabs)
 
-        self.live_drawer = _LiveTuningDrawer(presets or build_builtin_presets())
-        self.live_drawer.set_edit_scope("file" if job.settings_override is not None else "global")
-        self.live_drawer.load_settings(self.settings)
-        self.live_drawer.settings_edited.connect(self._on_drawer_settings_edited)
-        self.live_drawer.preset_selected.connect(self._on_drawer_preset_selected)
-        self.live_drawer.edit_scope_changed.connect(self._on_drawer_scope_changed)
+        self._right_pane = QWidget()
+        self._right_pane.setMinimumWidth(420)
+        self._right_pane.setMaximumWidth(640)
+        self._right_pane_layout = QVBoxLayout(self._right_pane)
+        self._right_pane_layout.setContentsMargins(2, 0, 0, 0)
+        self._right_pane_layout.setSpacing(6)
+
+        self.live_drawer = SettingsPanel(
+            self._preset_store,
+            include_output_tools=False,
+            show_scope_bar=True,
+            unified_scroll=True,
+        )
+        self._syncing_drawer = True
+        try:
+            self.live_drawer.apply_external_settings(self.settings)
+        finally:
+            self._syncing_drawer = False
+        self._sync_drawer_scope_ui()
+        self.live_drawer.settings_changed.connect(self._on_drawer_settings_changed)
+        self.live_drawer.presets_changed.connect(self.presets_changed.emit)
+        self.live_drawer.scope_requested.connect(self._on_drawer_scope_changed)
+        self.live_drawer.reset_override_requested.connect(self._on_drawer_reset_override)
+        self.live_drawer.copy_to_global_requested.connect(self._on_drawer_copy_to_global)
         self.live_drawer.setVisible(False)
-        self._main_splitter.addWidget(self.live_drawer)
+        self._right_pane_layout.addWidget(self.live_drawer, stretch=1)
+        self._right_pane.setVisible(False)
+        self._main_splitter.addWidget(self._right_pane)
         self._main_splitter.setStretchFactor(0, 4)
-        self._main_splitter.setStretchFactor(1, 1)
+        self._main_splitter.setStretchFactor(1, 2)
         root.addWidget(self._main_splitter, stretch=1)
 
         footer = QHBoxLayout()
+        footer_text_col = QVBoxLayout()
+        footer_text_col.setContentsMargins(0, 0, 0, 0)
+        footer_text_col.setSpacing(2)
+
+        self.lbl_estimate_summary = QLabel("")
+        self.lbl_estimate_summary.setWordWrap(True)
+        self.lbl_estimate_summary.setVisible(False)
+        set_tooltip(self.lbl_estimate_summary, INSPECTOR_TOOLTIPS["estimate_summary"])
+        footer_text_col.addWidget(self.lbl_estimate_summary)
+
+        self.lbl_estimate_detail = QLabel("")
+        self.lbl_estimate_detail.setObjectName("MutedLabel")
+        self.lbl_estimate_detail.setWordWrap(True)
+        self.lbl_estimate_detail.setVisible(False)
+        set_tooltip(self.lbl_estimate_detail, INSPECTOR_TOOLTIPS["estimate_summary"])
+        footer_text_col.addWidget(self.lbl_estimate_detail)
+
         self.lbl_footer_status = QLabel("")
         self.lbl_footer_status.setObjectName("MutedLabel")
+        footer_text_col.addWidget(self.lbl_footer_status)
+
         self.btn_compress_now = QPushButton("Compress This PDF")
         self.btn_compress_now.setObjectName("PrimaryButton")
         set_tooltip(self.btn_compress_now, INSPECTOR_TOOLTIPS["btn_compress_now"])
@@ -1423,7 +1083,7 @@ class InspectorDialog(QDialog):
         btn_close = QPushButton("Close")
         set_tooltip(btn_close, INSPECTOR_TOOLTIPS["btn_close"])
         btn_close.clicked.connect(self.close)
-        footer.addWidget(self.lbl_footer_status, stretch=1)
+        footer.addLayout(footer_text_col, stretch=1)
         footer.addWidget(self.btn_compress_now)
         footer.addWidget(btn_close)
         root.addLayout(footer)
@@ -1480,32 +1140,13 @@ class InspectorDialog(QDialog):
         hl.addWidget(self.btn_live_settings)
         return hl
 
-    def _build_estimate_bar(self) -> QFrame:
-        bar = QFrame()
-        bar.setObjectName("EstimateBar")
+    def _build_estimate_controls(self) -> QWidget:
+        bar = QWidget()
+        bar.setFixedHeight(26)
+        bar.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         hl = QHBoxLayout(bar)
-        hl.setContentsMargins(10, 6, 10, 6)
-        hl.setSpacing(8)
-
-        text_col = QVBoxLayout()
-        text_col.setContentsMargins(0, 0, 0, 0)
-        text_col.setSpacing(2)
-
-        self.lbl_estimate_summary = QLabel(
-            "Output Size Estimate: Click 'Estimate Output Size' to project compressed size using sampled pages."
-        )
-        self.lbl_estimate_summary.setWordWrap(True)
-        set_tooltip(self.lbl_estimate_summary, INSPECTOR_TOOLTIPS["estimate_summary"])
-        text_col.addWidget(self.lbl_estimate_summary)
-
-        self.lbl_estimate_detail = QLabel("")
-        self.lbl_estimate_detail.setObjectName("MutedLabel")
-        self.lbl_estimate_detail.setWordWrap(True)
-        self.lbl_estimate_detail.setVisible(False)
-        set_tooltip(self.lbl_estimate_detail, INSPECTOR_TOOLTIPS["estimate_summary"])
-        text_col.addWidget(self.lbl_estimate_detail)
-
-        hl.addLayout(text_col, stretch=1)
+        hl.setContentsMargins(6, 0, 0, 0)
+        hl.setSpacing(6)
 
         self.combo_estimate_mode = QComboBox()
         self.combo_estimate_mode.addItem("Fast (5p)", "fast")
@@ -1513,14 +1154,18 @@ class InspectorDialog(QDialog):
         self.combo_estimate_mode.addItem("Exact (All)", "exact")
         set_tooltip(self.combo_estimate_mode, INSPECTOR_TOOLTIPS["combo_estimate_mode"])
         set_combo_item_tooltips(self.combo_estimate_mode, ESTIMATE_MODE_ITEM_TOOLTIPS)
-        self.combo_estimate_mode.setFixedWidth(122)
-        hl.addWidget(self.combo_estimate_mode)
+        self.combo_estimate_mode.setFixedWidth(118)
+        self.combo_estimate_mode.setFixedHeight(24)
+        self.combo_estimate_mode.setStyleSheet("padding: 1px 8px; min-height: 0px;")
+        hl.addWidget(self.combo_estimate_mode, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         self.btn_estimate = QPushButton("Estimate Output Size")
         self.btn_estimate.setObjectName("PrimaryButton")
+        self.btn_estimate.setFixedHeight(24)
+        self.btn_estimate.setStyleSheet("padding: 2px 10px; min-height: 0px;")
         set_tooltip(self.btn_estimate, INSPECTOR_TOOLTIPS["btn_estimate"])
         self.btn_estimate.clicked.connect(self._on_estimate_clicked)
-        hl.addWidget(self.btn_estimate)
+        hl.addWidget(self.btn_estimate, alignment=Qt.AlignmentFlag.AlignVCenter)
         return bar
 
     def _build_visual_tab(self) -> QWidget:
@@ -1737,9 +1382,14 @@ class InspectorDialog(QDialog):
         self.bd_table.verticalHeader().setVisible(False)
         self.bd_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         hdr = self.bd_table.horizontalHeader()
-        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for col in range(1, 5):
-            hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        hdr.setStretchLastSection(False)
+        hdr.setMinimumSectionSize(60)
+        self.bd_table.setColumnWidth(0, 240)
+        self.bd_table.setColumnWidth(1, 100)
+        self.bd_table.setColumnWidth(2, 85)
+        self.bd_table.setColumnWidth(3, 115)
+        self.bd_table.setColumnWidth(4, 140)
         lay.addWidget(self.bd_table, stretch=1)
         return w
 
@@ -1774,13 +1424,18 @@ class InspectorDialog(QDialog):
         if not any(j.id == job.id for j in self._jobs):
             self._jobs.append(job)
         self.overrides = dict(job.page_overrides)
+        self._edit_scope = "file" if job.settings_override is not None else "global"
         self.settings = (
             job.settings_override.clone()
             if job.settings_override is not None
             else self._global_settings.clone()
         )
-        self.live_drawer.set_edit_scope("file" if job.settings_override is not None else "global")
-        self.live_drawer.load_settings(self.settings)
+        self._syncing_drawer = True
+        try:
+            self.live_drawer.apply_external_settings(self.settings)
+        finally:
+            self._syncing_drawer = False
+        self._sync_drawer_scope_ui()
         self._classifications = {}
         self._populate_initial_classifications(job)
         self._before_bd = None
@@ -1791,9 +1446,8 @@ class InspectorDialog(QDialog):
         self._close_main_docs()
 
         self.setWindowTitle(f"PDF Inspector — {Path(job.input_path).name}")
-        self.lbl_estimate_summary.setText(
-            "Output Size Estimate: Click 'Estimate Output Size' to project compressed size using sampled pages."
-        )
+        self.lbl_estimate_summary.setText("")
+        self.lbl_estimate_summary.setVisible(False)
         self.lbl_estimate_detail.setVisible(False)
         self.lbl_hint.setText("Analyzing PDF object graph...")
         self.chart.set_breakdowns(None, None)
@@ -1849,6 +1503,10 @@ class InspectorDialog(QDialog):
                 f"{format_bytes(job.result.compressed_size)} ({job.result.savings_percent:.1f}% saved)"
             )
 
+    def sync_presets_from_main(self) -> None:
+        """Refresh preset list inside the Inspector drawer from PresetStore."""
+        self.live_drawer.sync_presets_from_store()
+
     def sync_settings_from_main(
         self,
         settings: CompressionSettings,
@@ -1860,12 +1518,16 @@ class InspectorDialog(QDialog):
         if tool_paths is not None:
             self.tool_paths = tool_paths
         if presets is not None:
-            self.live_drawer.set_presets(presets)
-        if self.job.settings_override is not None or self.live_drawer.edit_scope() == "file":
+            self.live_drawer.sync_presets_from_store()
+        if self._edit_scope == "file":
             return
         prev_halftone = self.settings.mono.halftone_protection
         self.settings = settings.clone()
-        self.live_drawer.load_settings(self.settings)
+        self._syncing_drawer = True
+        try:
+            self.live_drawer.apply_external_settings(self.settings)
+        finally:
+            self._syncing_drawer = False
         self._on_settings_mutated(
             halftone_changed=(abs(prev_halftone - self.settings.mono.halftone_protection) > 1e-6)
         )
@@ -1878,12 +1540,16 @@ class InspectorDialog(QDialog):
         self.overrides = dict(job.page_overrides)
         prev_halftone = self.settings.mono.halftone_protection
         if job.settings_override is not None:
+            self._edit_scope = "file"
             self.settings = job.settings_override.clone()
-            self.live_drawer.set_edit_scope("file")
         else:
             self.settings = self._global_settings.clone()
-            self.live_drawer.set_edit_scope("global")
-        self.live_drawer.load_settings(self.settings)
+        self._syncing_drawer = True
+        try:
+            self.live_drawer.apply_external_settings(self.settings)
+        finally:
+            self._syncing_drawer = False
+        self._sync_drawer_scope_ui()
         self._on_settings_mutated(
             halftone_changed=(abs(prev_halftone - self.settings.mono.halftone_protection) > 1e-6)
         )
@@ -2031,49 +1697,120 @@ class InspectorDialog(QDialog):
 
     def _on_live_drawer_toggled(self, checked: bool) -> None:
         self.live_drawer.setVisible(checked)
+        self._right_pane.setVisible(checked)
+        if checked:
+            total_w = max(self._main_splitter.width(), self.width() - 24)
+            target_right = 440
+            self._main_splitter.setSizes([max(500, total_w - target_right), target_right])
         self.btn_live_settings.setText("Live Settings ◂" if checked else "Live Settings ▸")
 
+    def _sync_drawer_scope_ui(self) -> None:
+        fname = Path(self.job.input_path).name
+        has_ov = self.job.settings_override is not None
+        if self._edit_scope == "file":
+            if has_ov:
+                title = f"Override active for {fname}"
+                subtitle = "Switching to Global views Global without deleting this override."
+            else:
+                title = f"This File: {fname}"
+                subtitle = "Inheriting Global Defaults — edit any setting below to create a per-file override."
+            self.live_drawer.set_scope_ui(
+                "file",
+                file_tab_text="This File (Override)",
+                banner_title=title,
+                banner_subtitle=subtitle,
+                file_enabled=True,
+                has_override=has_ov,
+            )
+        else:
+            self.live_drawer.set_scope_ui(
+                "global",
+                file_tab_text="This File (Override)" if has_ov else "This File",
+                file_enabled=True,
+                has_override=has_ov,
+            )
+
     def _on_drawer_scope_changed(self, scope: str) -> None:
+        normalized = "file" if scope == "file" else "global"
+        if normalized == self._edit_scope:
+            self._sync_drawer_scope_ui()
+            return
         prev_halftone = self.settings.mono.halftone_protection
-        if scope == "file":
-            self.job.settings_override = self.settings.clone()
-            self.job.override_label = self.job.override_label or "Custom"
-            self.file_override_updated.emit(
-                self.job.id, self.job.settings_override.clone(), self.job.override_label
+        self._edit_scope = normalized
+        if normalized == "file":
+            self.settings = (
+                self.job.settings_override.clone()
+                if self.job.settings_override is not None
+                else self._global_settings.clone()
             )
-            self.lbl_footer_status.setText(
-                f"Editing per-file override ({self.job.override_label}) for {Path(self.job.input_path).name}."
-            )
+            self._syncing_drawer = True
+            try:
+                self.live_drawer.apply_external_settings(self.settings)
+            finally:
+                self._syncing_drawer = False
+            self._sync_drawer_scope_ui()
+            if self.job.settings_override is not None:
+                self.lbl_footer_status.setText(
+                    f"Editing per-file override ({self.job.override_label or 'Custom'}) for {Path(self.job.input_path).name}."
+                )
+            else:
+                self.lbl_footer_status.setText(
+                    f"This File scope active — edit any setting to override {Path(self.job.input_path).name} without changing Global."
+                )
         else:
-            self.job.settings_override = None
-            self.job.override_label = ""
-            self.file_override_updated.emit(self.job.id, None, "")
+            # Non-destructive: switching to Global views/edits Global without deleting the file's override
             self.settings = self._global_settings.clone()
-            self.live_drawer.load_settings(self.settings)
-            self.lbl_footer_status.setText("Switched back to Global Settings.")
-            self._on_settings_mutated(
-                halftone_changed=(abs(prev_halftone - self.settings.mono.halftone_protection) > 1e-6)
-            )
+            self._syncing_drawer = True
+            try:
+                self.live_drawer.apply_external_settings(self.settings)
+            finally:
+                self._syncing_drawer = False
+            self._sync_drawer_scope_ui()
+            if self.job.settings_override is not None:
+                self.lbl_footer_status.setText(
+                    "Viewing Global Defaults (this file's override is preserved — switch to 'This File' to edit it)."
+                )
+            else:
+                self.lbl_footer_status.setText("Editing Global Defaults.")
+        self._on_settings_mutated(
+            halftone_changed=(abs(prev_halftone - self.settings.mono.halftone_protection) > 1e-6)
+        )
 
-    def _on_drawer_preset_selected(self, preset_id: str) -> None:
-        if self.live_drawer.edit_scope() == "file":
-            preset_name = "Custom"
-            for p in self.live_drawer._presets:
-                if p.id == preset_id:
-                    preset_name = p.name
-                    break
-            self.job.override_label = preset_name
-        else:
-            self.preset_selected.emit(preset_id)
-
-    def _on_drawer_settings_edited(self, new_settings: CompressionSettings) -> None:
+    def _on_drawer_reset_override(self) -> None:
+        if self.job.settings_override is None:
+            return
         prev_halftone = self.settings.mono.halftone_protection
+        self.job.settings_override = None
+        self.job.override_label = ""
+        self.file_override_updated.emit(self.job.id, None, "")
+        self.settings = self._global_settings.clone()
+        self._syncing_drawer = True
+        try:
+            self.live_drawer.apply_external_settings(self.settings)
+        finally:
+            self._syncing_drawer = False
+        self._sync_drawer_scope_ui()
+        self.lbl_footer_status.setText("Reset file override to Global Defaults.")
+        self._on_settings_mutated(
+            halftone_changed=(abs(prev_halftone - self.settings.mono.halftone_protection) > 1e-6)
+        )
+
+    def _on_drawer_copy_to_global(self) -> None:
+        snap = self.live_drawer.collect_settings()
+        self._global_settings = snap.clone()
+        self.settings_edited.emit(self._global_settings.clone())
+        self.lbl_footer_status.setText("Copied this file's settings into Global Defaults.")
+
+    def _on_drawer_settings_changed(self) -> None:
+        if self._syncing_drawer:
+            return
+        prev_halftone = self.settings.mono.halftone_protection
+        new_settings = self.live_drawer.collect_settings()
         self.settings = new_settings.clone()
-        if self.live_drawer.edit_scope() == "file":
+        if self._edit_scope == "file":
             self.job.settings_override = self.settings.clone()
-            # Keep preset name only if settings match that preset untouched; otherwise label as Custom
             label = "Custom"
-            for p in self.live_drawer._presets:
+            for p in self.live_drawer.presets():
                 if p.id == self.settings.preset_id and p.settings.to_dict() == self.settings.to_dict():
                     label = p.name
                     break
@@ -2081,9 +1818,10 @@ class InspectorDialog(QDialog):
             self.file_override_updated.emit(
                 self.job.id, self.job.settings_override.clone(), self.job.override_label
             )
+            self._sync_drawer_scope_ui()
         else:
             self._global_settings = self.settings.clone()
-            self.settings_edited.emit(self.settings.clone())
+            self.settings_edited.emit(self._global_settings.clone())
         self._on_settings_mutated(
             halftone_changed=(abs(prev_halftone - self.settings.mono.halftone_protection) > 1e-6)
         )
@@ -2608,6 +2346,7 @@ class InspectorDialog(QDialog):
             self._estimate_worker.cancel()
             self.btn_estimate.setEnabled(False)
             self.lbl_estimate_summary.setText("Cancelling estimate...")
+            self.lbl_estimate_summary.setVisible(True)
             return
         self._run_size_estimate()
 
@@ -2618,6 +2357,7 @@ class InspectorDialog(QDialog):
         self.btn_estimate.style().unpolish(self.btn_estimate)
         self.btn_estimate.style().polish(self.btn_estimate)
         self.lbl_estimate_summary.setText("Estimating output size — scanning PDF structure...")
+        self.lbl_estimate_summary.setVisible(True)
         self.lbl_estimate_detail.setVisible(False)
 
         est_settings = self.settings.clone()
@@ -2649,6 +2389,7 @@ class InspectorDialog(QDialog):
             return
         pct = int(round(max(0.0, min(1.0, frac)) * 100))
         self.lbl_estimate_summary.setText(f"Estimating ({pct}%): {msg}")
+        self.lbl_estimate_summary.setVisible(True)
 
     def _reset_estimate_button(self) -> None:
         self.btn_estimate.setEnabled(True)
@@ -2669,6 +2410,7 @@ class InspectorDialog(QDialog):
             self.lbl_estimate_summary.setText(
                 "Estimate cancelled — click 'Estimate Output Size' to run again."
             )
+            self.lbl_estimate_summary.setVisible(True)
 
     def _on_estimate_ready(self, generation: int, est: SizeEstimate | None, err: str) -> None:
         if generation != self._generation:
@@ -2676,6 +2418,7 @@ class InspectorDialog(QDialog):
         self._reset_estimate_button()
         if err or est is None:
             self.lbl_estimate_summary.setText(f"Output Size Estimate failed: {err or 'Unknown error'}")
+            self.lbl_estimate_summary.setVisible(True)
             self.lbl_estimate_detail.setVisible(False)
             return
 
@@ -2704,6 +2447,7 @@ class InspectorDialog(QDialog):
                 f"{sav_str}  •  {len(est.sampled_pages)}/{est.page_count} pages sampled in {est.duration_sec:.1f}s"
             )
         self.lbl_estimate_summary.setText(summary)
+        self.lbl_estimate_summary.setVisible(True)
 
         detail_parts: list[str] = []
         if est.sampled_pages:

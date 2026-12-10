@@ -62,8 +62,7 @@ class QueueWidget(QWidget):
     remove_selected_requested = Signal(list)  # list[job_id]
     selection_changed = Signal(str)  # primary selected job_id or ""
     override_preset_changed = Signal(str, str)  # (job_id, preset_id | "__global__")
-    pin_override_requested = Signal(list)  # list[job_id]
-    load_override_requested = Signal(str)  # job_id
+    edit_override_requested = Signal(list)  # list[job_id]
     reset_override_requested = Signal(list)  # list[job_id]
     clear_page_overrides_requested = Signal(list)  # list[job_id]
     assign_preset_requested = Signal(list, str)  # (list[job_id], preset_id | "__global__")
@@ -122,16 +121,17 @@ class QueueWidget(QWidget):
         self.table.verticalHeader().setDefaultSectionSize(40)
 
         hdr = self.table.horizontalHeader()
-        hdr.setSectionResizeMode(self.COL_NAME, QHeaderView.ResizeMode.Stretch)
-        hdr.setSectionResizeMode(self.COL_PAGES, QHeaderView.ResizeMode.ResizeToContents)
-        hdr.setSectionResizeMode(self.COL_OVERRIDE, QHeaderView.ResizeMode.Interactive)
-        hdr.setSectionResizeMode(self.COL_ORIG, QHeaderView.ResizeMode.ResizeToContents)
-        hdr.setSectionResizeMode(self.COL_COMP, QHeaderView.ResizeMode.ResizeToContents)
-        hdr.setSectionResizeMode(self.COL_SAVINGS, QHeaderView.ResizeMode.ResizeToContents)
-        hdr.setSectionResizeMode(self.COL_STATUS, QHeaderView.ResizeMode.Interactive)
+        hdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         hdr.setSectionResizeMode(self.COL_ACTIONS, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setStretchLastSection(False)
+        hdr.setMinimumSectionSize(44)
+        self.table.setColumnWidth(self.COL_NAME, 240)
+        self.table.setColumnWidth(self.COL_PAGES, 64)
         self.table.setColumnWidth(self.COL_OVERRIDE, 148)
-        self.table.setColumnWidth(self.COL_STATUS, 130)
+        self.table.setColumnWidth(self.COL_ORIG, 82)
+        self.table.setColumnWidth(self.COL_COMP, 90)
+        self.table.setColumnWidth(self.COL_SAVINGS, 105)
+        self.table.setColumnWidth(self.COL_STATUS, 110)
 
         self.table.itemSelectionChanged.connect(self._on_selection_changed)
         self.table.cellDoubleClicked.connect(self._on_double_click)
@@ -370,7 +370,7 @@ class QueueWidget(QWidget):
             )
             if not matched_preset_id or not any(p.id == matched_preset_id for p in self._presets):
                 has_custom_pinned = True
-                lbl = f"Custom ({job.override_label})" if (job.override_label and job.override_label != "Custom") else "Custom (Pinned)"
+                lbl = f"Custom ({job.override_label})" if (job.override_label and job.override_label != "Custom") else "Custom Override"
                 combo.addItem(lbl, "__custom__")
                 combo.setItemData(1, ov_tip, Qt.ItemDataRole.ToolTipRole)
                 selected_idx = 1
@@ -438,12 +438,8 @@ class QueueWidget(QWidget):
             act = sub.addAction(label)
             act.triggered.connect(lambda _=False, pid=p.id: self.assign_preset_requested.emit(ids, pid))
 
-        act_pin = menu.addAction("Pin Current Settings to Selected File(s)")
-        act_pin.triggered.connect(lambda: self.pin_override_requested.emit(ids))
-
-        if len(jobs) == 1 and jobs[0].settings_override is not None:
-            act_load = menu.addAction("Load File Override into Settings Panel")
-            act_load.triggered.connect(lambda: self.load_override_requested.emit(jobs[0].id))
+        act_edit_ov = menu.addAction("Edit Custom Settings in Panel")
+        act_edit_ov.triggered.connect(lambda: self.edit_override_requested.emit(ids))
 
         if any(j.settings_override is not None for j in jobs):
             act_reset = menu.addAction("Reset Selected File Override(s) to Global")

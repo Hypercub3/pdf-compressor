@@ -268,20 +268,16 @@ MAIN_TOOLTIPS: dict[str, str] = {
     ),
     "lbl_selected_override": format_tooltip(
         "Selected File Override Status",
-        "Shows whether the selected queue file(s) use Global Settings, a per-file Preset Override, or Custom Pinned Settings, along with any per-page overrides.",
+        "Shows whether the selected queue file(s) use Global Defaults, a per-file Preset Override, or Custom Override settings, along with any per-page overrides.",
     ),
-    "btn_pin_override": format_tooltip(
-        "Pin Current Settings to Selected File(s)",
-        "Snapshots the current right-hand Settings Panel configuration onto the selected queue file(s) as a dedicated Custom per-file override.",
-        tip="Pinned files keep their own settings even when you change the global preset or sliders for the rest of the queue.",
-    ),
-    "btn_load_override": format_tooltip(
-        "Load File Override into Settings Panel",
-        "Copies the selected file's pinned override settings into the right-hand Settings Panel so you can inspect or tweak them (click 'Pin Current Settings' afterwards to save changes back).",
+    "btn_edit_override": format_tooltip(
+        "Edit Selected File Override in Settings Panel",
+        "Switches the right-hand Settings Panel into File Override scope so you can inspect or edit every setting for the selected file(s) without modifying your Global Defaults.",
+        tip="Switch back to 'Global Defaults' at the top of the Settings Panel anytime — your global settings remain completely untouched.",
     ),
     "btn_reset_override": format_tooltip(
         "Reset File Override to Global",
-        "Clears the per-file settings override on the selected file(s) so they inherit the global right-hand Settings Panel again.",
+        "Clears the per-file settings override on the selected file(s) so they inherit Global Defaults again.",
     ),
     "btn_clear_page_ov": format_tooltip(
         "Clear Per-Page Overrides",
@@ -306,8 +302,8 @@ QUEUE_HEADER_TOOLTIPS: dict[int, str] = {
     ),
     2: format_tooltip(
         "Per-File Profile / Override",
-        "Choose 'Global (Default)' to follow the right-hand Settings Panel, or assign a dedicated built-in/custom preset (or pinned Custom settings) to this specific PDF.",
-        tip="Use the File Override strip below the queue (or right-click rows) to pin custom settings or bulk-assign overrides.",
+        "Choose 'Global (Default)' to follow Global Defaults, or assign a dedicated built-in/custom preset (or Custom Override) to this specific PDF.",
+        tip="Select a file and switch the Settings Panel to 'Selected File' (or click Edit Override) to customize any setting for that file without changing Global Defaults.",
     ),
     3: format_tooltip(
         "Original File Size",
@@ -343,8 +339,8 @@ QUEUE_TOOLTIPS: dict[str, str] = {
     ),
     "row_override_combo": format_tooltip(
         "Per-File Settings Override",
-        "Select 'Global (Default)' to inherit the right-hand Settings Panel, or choose any preset to override settings for this PDF only.",
-        tip="Click 'Pin Current Settings' below the queue to pin custom tweaked settings onto this file.",
+        "Select 'Global (Default)' to inherit Global Defaults, or choose any preset to override settings for this PDF only.",
+        tip="Use the 'Selected File' scope toggle at the top of the Settings Panel (or right-click the row) to customize individual settings for this file without altering Global Defaults.",
     ),
     "row_inspect": format_tooltip(
         "Inspect & Compare PDF",
@@ -399,6 +395,25 @@ SETTINGS_TAB_TOOLTIPS: dict[int, str] = {
 }
 
 SETTINGS_TOOLTIPS: dict[str, str] = {
+    # Scope Bar & Override Banner
+    "btn_scope_global": format_tooltip(
+        "Global Defaults Scope",
+        "View and edit the Global Defaults that apply to all queue files set to 'Global (Default)'.",
+        tip="Switching back to Global Defaults never deletes any per-file overrides you created.",
+    ),
+    "btn_scope_file": format_tooltip(
+        "Selected File Override Scope",
+        "View and edit every compression setting for the selected file(s) without overwriting your Global Defaults.",
+        tip="All tabs (Images, 1-Bit & JBIG2, Structure, Cleanup) and Target File Size are available per file.",
+    ),
+    "btn_scope_reset": format_tooltip(
+        "Reset Override to Global Defaults",
+        "Remove the per-file custom override so this file inherits Global Defaults again.",
+    ),
+    "btn_scope_copy_global": format_tooltip(
+        "Copy File Settings to Global Defaults",
+        "Promote the currently displayed file override settings to become your new Global Defaults.",
+    ),
     # Preset & Mode Card
     "combo_preset": format_tooltip(
         "Compression Preset",

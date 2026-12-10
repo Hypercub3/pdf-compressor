@@ -19,12 +19,13 @@ The main window is split into three areas:
    - **Light Theme / Dark Theme**: Toggles between Fusion Dark and Fusion Light themes and persists the choice in `preferences.json`.
 2. **Left Pane — Batch Queue, Per-File Override Strip, Overall Progress & Activity Log**:
    - Supports **drag-and-drop** of files and folders directly onto the queue table and **multi-row selection** (`Ctrl`-click / `Shift`-click) with a right-click context menu.
-   - Displays **Filename**, **Pages** (with `(Nov)` when per-page overrides exist), **Override** (inline per-row dropdown to choose `Global (Default)`, any built-in/custom preset, or `Custom (Pinned)`), **Original**, **Compressed**, **Savings** (green when reduced), **Status** (inline progress bar while active; `Done (Kept Orig)` when anti-inflation protection preserves the original), and per-row **Actions** (`Inspect`, `Open`, `Folder`, `Retry`, `×`).
-   - **Selected-File Override Strip** below the queue table: shows the selected file(s)' override status and provides one-click **Pin Current Settings**, **Load into Panel**, **Reset to Global**, and **Clear Page Overrides** actions so different PDFs in the same batch can use distinct settings without creating named presets.
+   - Displays **Filename**, **Pages** (with `(Nov)` when per-page overrides exist), **Override** (inline per-row dropdown to choose `Global (Default)`, any built-in/custom preset, or `Custom Override`), **Original**, **Compressed**, **Savings** (green when reduced), **Status** (inline progress bar while active; `Done (Kept Orig)` when anti-inflation protection preserves the original), and per-row **Actions** (`Inspect`, `Open`, `Folder`, `Retry`, `×`). All columns except **Actions** are interactively resizable.
+   - **Selected-File Override Strip** below the queue table: shows the selected file(s)' override status and provides one-click **Edit Override** (toggles to **Back to Global** while editing in file scope), **Reset to Global**, and **Clear Page Overrides** actions so different PDFs in the same batch can use distinct settings without creating named presets.
    - **Encrypted PDFs**: If a queued PDF requires a password, an interactive password dialog prompts for it and re-queues the file automatically when submitted.
    - The bottom **Telemetry Log** records per-file compression summaries, override assignments, warnings (such as fallback notices or unreachable target-size floors), and live Target File-Size pass telemetry.
 3. **Right Pane — Preset & Granular Settings Panel**:
-   - **Preset & Compression Mode** card at the top (Preset selector & actions, **Compression Engine**, and Preset vs. Target File Size toggle), followed by five tabbed sections: **Images**, **1-Bit & JBIG2**, **Structure**, **Cleanup**, and **Output & Tools** (all sized cleanly to fit horizontally without horizontal scrollbars).
+   - Sticky **Scope Toggle Bar** (`Global Defaults` | `Selected File`) at the top—when editing a file override, displays an accented **Override Context Banner** with **Reset to Global** and **Copy to Global** actions while leaving your Global Defaults untouched.
+   - **Preset & Compression Mode** card (Preset selector & actions, **Compression Engine**, and Preset vs. Target File Size toggle), followed by five tabbed sections: **Images**, **1-Bit & JBIG2**, **Structure**, **Cleanup**, and **Output & Tools** (relabeled **Output & Tools (Batch)** while in File scope; all sized cleanly to fit horizontally without horizontal scrollbars).
    - Every slider (**JPEG / JP2 Quality**, **Photo / MRC Quality**, **Fixed Threshold**, **Darkness / Bleed Bias**, **Halftone/Photo Protect**) features a clickable, **keyboard-editable numeric field** synchronized two-way with the slider track.
    - Every control, dropdown item, table cell, and chart segment provides rich hover tooltips explaining what it does and when to adjust it — including dynamic explanations on dimmed controls when a non-Acrobat-Max engine is selected.
 
@@ -43,6 +44,8 @@ The preset dropdown lists the 6 built-in presets (defaulting to **Acrobat-Style 
 - **Import / Export**: Imports or exports standalone `.json` preset files that can also be passed directly to the CLI via `--preset path\to\preset.json`.
 
 ### Compression Engine
+
+> For a deeper explanation of how these engines differ and which strategy works best for scanned, born-digital, and mixed PDFs, see [Understanding PDF Compression](pdf-compression-guide.md).
 
 - **Compression Engine**: Top-level pipeline selector always visible across every settings tab:
   - `Auto (Ghostscript / Python)` — Uses Ghostscript `pdfwrite` when installed, or falls back to the pure-Python `pikepdf`/`Pillow` engine.
@@ -80,7 +83,7 @@ Organized into three groups covering standard/born-digital raster optimization a
     - `Flate / Lossless (PNG Predictor 15)` — Lossless Flate compression.
     - `JBIG2` — Monochrome JBIG2 codec selection.
   - **JPEG / JP2 Quality**: `1`–`100` slider + clickable keyboard-editable numeric box (mapped to JPEG quality, Ghostscript Distiller QFactor, or OpenJPEG PSNR dB `25–49 dB`, with `99–100` triggering lossless JP2).
-  - **Perceptual SSIM Floor**: `Off (Fixed Quality)` or `0.51`–`0.99` (e.g., `0.96`). When enabled, automatically steps encoder quality upward in increments of `+8` (up to `95`) whenever fast 8×8 luminance SSIM falls below the floor.
+  - **SSIM Floor**: `Off (Fixed Quality)` or `0.51`–`0.99` (e.g., `0.96`). When enabled, automatically steps encoder quality upward in increments of `+8` (up to `95`) whenever fast 8×8 luminance SSIM falls below the floor.
   - **Color Conversion**: `Original`, `Convert to sRGB` (ICC-accurate CMYK → sRGB via `ImageCms`), `Convert to Grayscale`, or `Convert to Monochrome B&W`.
 - **Image Optimizations**:
   - *Auto-demote neutral RGB images to Grayscale* *(off by default in all built-in profiles)*
@@ -88,8 +91,8 @@ Organized into three groups covering standard/born-digital raster optimization a
   - *Trim hidden off-page pixels on unshared images*
   - *Losslessly strip JPEG EXIF/APPn metadata*
 - **Scanned Photo & Mixed MRC Pages (Acrobat-Max)** *(auto-dimmed with hover explanations when `Compression Engine ≠ Acrobat-Style Maximum Hybrid`)*:
-  - **Mixed Text+Color Pages**: `Auto (Hybrid MRC / ROI Cutout)`, `Hybrid 2/3-Layer MRC`, `1-Bit Base + Photo ROI Cutouts`, or `Off (Whole-Page Photo)`.
-  - **MRC Background DPI**: `72`–`250 DPI` (default `120 DPI`; disabled when Mixed Text+Color Pages is `Off`).
+  - **Mixed Pages**: `Auto (Hybrid MRC / ROI Cutout)`, `Hybrid 2/3-Layer MRC`, `1-Bit Base + Photo ROI Cutouts`, or `Off (Whole-Page Photo)`.
+  - **MRC Background DPI**: `72`–`250 DPI` (default `120 DPI`; disabled when Mixed Pages is `Off`).
   - **Photo Target DPI**: `72`–`300 DPI` (default `150 DPI`).
   - **Photo / MRC Codec**: `JPEG 2000 (/JPXDecode)` or `JPEG (/DCTDecode)`.
   - **Photo / MRC Quality**: `1`–`100` (default `70`).
@@ -165,13 +168,17 @@ Granular stripping of non-essential and privacy-sensitive PDF data, organized in
 
 ## 4. Per-File Overrides (Main Screen)
 
-Different PDFs in the same batch queue can use completely different compression profiles or custom-tuned settings:
+Different PDFs in the same batch queue can use completely different presets or full custom compression settings without modifying your **Global Defaults**:
 
-- **Per-Row Override Dropdown**: Every row in the queue has an **Override** dropdown defaulting to `Global (Default)` (inherits the right-hand Settings Panel). Pick any built-in or custom preset to override that individual PDF.
-- **Pin Current Settings**: Select one or more rows, dial in any custom slider/checkbox/DPI combination in the right-hand sidebar, and click **Pin Current Settings** below the queue (or right-click → *Pin Current Settings to Selected File(s)*). The file(s) lock onto a `Custom (Pinned)` snapshot and ignore later changes to global settings.
-- **Load into Panel**: Copies a selected file's pinned override back into the right-hand sidebar so you can inspect or adjust it and re-pin.
-- **Reset to Global / Clear Page Overrides**: Resets selected file(s) back to `Global (Default)` or clears per-page overrides directly from the main screen.
-- **Bulk Right-Click Menu**: Multi-select rows (`Ctrl` / `Shift`) and right-click to assign a preset, pin current settings, reset to Global, clear page overrides, or **Clear Selected File(s)** (also bound to the `Delete` key while focus is in the queue).
+- **Per-Row Override Dropdown**: Every row in the queue has an **Override** dropdown defaulting to `Global (Default)` (inherits Global Defaults). Pick any built-in or custom preset to override that individual PDF, or see `Custom Override` when custom settings are active.
+- **Scope Toggle Bar (`Global Defaults` vs. `Selected File`) & `Edit Override`**: Select one or more queue rows and click the **`Selected File`** (dynamically labeled `File: <name>` or `N Selected Files`) button at the top of the right-hand Settings Panel—or click **Edit Override** below the queue (or right-click → *Edit Custom Settings in Panel*).
+  - An accented **Override Context Banner** appears above the Preset card, and tab 5 relabels to **Output & Tools (Batch)** to show that output paths and CLI tool paths remain batch-wide.
+  - Any edit you make across **Images**, **1-Bit & JBIG2**, **Structure**, **Cleanup**, or **Target File Size** applies immediately to the selected file(s) while your **Global Defaults** remain completely untouched.
+- **Non-Destructive Switching, `Copy to Global`, & `Reset to Global`**:
+  - Clicking **Global Defaults** (or **Back to Global** below the queue) returns the panel to Global Defaults **without deleting** any per-file overrides.
+  - Click **Copy to Global** inside the Override Context Banner to promote the currently displayed file override settings to become your new Global Defaults.
+  - Click **Reset to Global** (in the banner or below the queue) or **Clear Page Overrides** to clear file/page overrides on the selected row(s).
+- **Bulk Right-Click Menu**: Multi-select rows (`Ctrl` / `Shift`) and right-click to assign a preset, *Edit Custom Settings in Panel*, reset to Global, clear page overrides, or **Clear Selected File(s)** (also bound to the `Delete` key while focus is in the queue).
 
 ---
 
@@ -179,20 +186,21 @@ Different PDFs in the same batch queue can use completely different compression 
 
 Open the Inspector by double-clicking any queued or completed PDF (or clicking **Inspect** / **Inspect / Compare**). The Inspector opens as a **modeless window** that stays open while you use the main window, switch PDFs, or tweak settings.
 
-### Top PDF Switcher & Live Settings Drawer
+### Top PDF Switcher & Full Live Settings Drawer
 
 - **PDF Switcher (`◀` / `▶`, file dropdown, and `Open PDF…`)**: Switch between any queued PDF—or add and open a new PDF—without closing the Inspector. Clicking a different row in the main window's queue also switches the open Inspector immediately.
-- **Live Settings ▸ Drawer**: Toggle the collapsible tuning sidebar inside the Inspector to adjust Preset, Engine, DPI, Codec, Quality, SSIM Floor, Color Conversion, Auto-Demote, and Acrobat-Max 1-Bit/MRC/Photo controls directly beside the preview.
-  - **Edit Scope (`Global Settings` vs. `This File Only (Override)`)**: Choose whether drawer edits sync two-way with the main window's global Settings Panel or save exclusively as a per-file override on the currently inspected PDF.
+- **Live Settings ▸ Drawer**: Toggle the collapsible sidebar inside the Inspector to access the **full compression Settings Panel** directly beside the preview—including full Preset CRUD + JSON Import/Export (synced live with the main window), **Target File Size** mode, and all four compression tabs (**Images**, **1-Bit & JBIG2**, **Structure**, and **Cleanup**):
+  - **Sticky Scope Toggle Bar (`Global Defaults` vs. `This File` / `This File (Override)`)**: Choose whether edits sync two-way with Global Defaults or apply exclusively as a per-file override on the currently inspected PDF. Switching back to **Global Defaults** is **non-destructive**—it lets you view or edit Global Defaults without deleting the file's override. Use **Reset to Global** or **Copy to Global** in the Override Context Banner to clear or promote the override explicitly.
+  - **Unified Vertical Scrolling**: Below the sticky scope bar, the drawer scrolls smoothly in one unified scroll area with auto-height tab sizing (no nested scrollbars or wasted vertical space on shorter tabs) and wheel-scroll protection so unfocused dropdowns, spinboxes, and sliders never steal scroll gestures.
 
-### Output Size Estimator Bar
+### Output Size Estimator (Tab-Corner Controls & Footer Readout)
 
-At the top of the Inspector, choose an **Estimate Accuracy Mode** and click **Estimate Output Size** (cancellable while running) to project compressed size **before** compressing the full file:
+In the **top-right corner of the Inspector tab bar**, choose an **Estimate Accuracy Mode** and click **Estimate Output Size** (cancellable while running) to project compressed size **before** compressing the full file:
 
 - **Fast (5p)**: Exact dry-run on `<= 5`-page PDFs, or 5-page stratified sample on larger documents.
 - **Balanced (12p)**: Samples up to 12 stratified pages for tighter confidence bounds on long books and magazines.
 - **Exact (All)**: Runs a full temporary dry-run compression of every page for an exact final byte count.
-- If no actual compressed output exists yet, the **Size Breakdown** tab automatically shows the projected **Est. After** bar and **Est. Delta** column. Whenever settings or overrides change, any existing estimate is flagged as out of date.
+- Live progress, projected file size/savings range, and sampling details appear in the **Inspector footer** when an estimate is running or complete (keeping the main preview area uncluttered when idle). If no actual compressed output exists yet, the **Size Breakdown** tab automatically shows the projected **Est. After** bar and **Est. Delta** column. Whenever settings or overrides change, any existing estimate is flagged as out of date.
 
 ### Tab 1: Visual Compare & Per-Page Overrides
 
@@ -221,5 +229,5 @@ At the top of the Inspector, choose an **Estimate Accuracy Mode** and click **Es
 
 - **Optimization Hint Banner**: Displays actionable recommendations generated from the document's byte composition and page types (e.g., high `/PieceInfo`, large `/StructTreeRoot`, scanned text vs. vector content).
 - **Stacked Horizontal Bar Chart**: Color-coded comparison of **Before** vs. **After** (or **Est. After**) across 8 non-overlapping categories (`Images`, `Fonts`, `Page Content Streams`, `Metadata/XMP`, `Private App Data (/PieceInfo)`, `Embedded Files`, `Annotations/Forms`, `Structure/Other`). Hover any bar segment or legend swatch for detailed statistics.
-- **Breakdown Table**: Exact byte totals, percentage share, after bytes, and delta for every category plus **Total File Size**.
+- **Breakdown Table**: Exact byte totals, percentage share, after bytes, and delta for every category plus **Total File Size** (all columns are interactively resizable).
 - **Compress This PDF** (footer button): Compresses the currently inspected PDF using its active settings and per-page overrides, updates the queue row, and reloads the real compressed output into both *Visual Compare* and *Size Breakdown*.

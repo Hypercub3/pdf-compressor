@@ -1,6 +1,6 @@
 # PDF Compressor (Windows Desktop + Headless CLI)
 
-A production-quality Windows desktop PDF Compressor (`v1.1.1`) built with **Python 3.11+**, **PySide6 (Qt 6)**, **pikepdf (QPDF)**, **PyMuPDF**, **Pillow (OpenJPEG + libtiff)**, and **NumPy**, with auto-detected **Ghostscript** and **`jbig2enc`** support and graceful built-in fallbacks.
+A production-quality Windows desktop PDF Compressor (`v1.1.2`) built with **Python 3.11+**, **PySide6 (Qt 6)**, **pikepdf (QPDF)**, **PyMuPDF**, **Pillow (OpenJPEG + libtiff)**, and **NumPy**, with auto-detected **Ghostscript** and **`jbig2enc`** support and graceful built-in fallbacks.
 
 ## Key Features
 
@@ -19,19 +19,20 @@ A production-quality Windows desktop PDF Compressor (`v1.1.1`) built with **Pyth
   - **Safety Guarantees**: Never rasterizes born-digital vector pages unless explicitly forced; atomic temp-file writes; anti-inflation *"Keep original if compressed is larger"* protection; clean subprocess termination on cancel.
 - **Desktop GUI (`ui/`)**:
   - Light & Dark themes, HiDPI scaling, drag-and-drop files/folders, parallel batch queue with Pause/Resume/Cancel and **Clear Selected (`Delete`) / Clear Done / Clear All**, interactive encrypted-PDF password prompts, engine-aware auto-dimming with rich hover tooltips, compact horizontal-overflow-free settings tabs, and **keyboard-editable slider values**.
-  - **Main-Screen Per-File Overrides**: Assign different presets or pinned custom settings to individual PDFs in the same batch via inline per-row **Override** dropdowns, multi-select right-click context menu, or the **Pin Current Settings / Load into Panel / Reset to Global / Clear Page Overrides** strip below the queue.
-  - **Modeless Live Before/After Inspector**: Stays open alongside the main window with a built-in **PDF switcher** (`◀` / `▶` + file dropdown + **Open PDF…**), collapsible two-way **Live Settings** drawer (`Global` vs. `This File Only` scope), debounced cancellable **Auto Preview**, **Split Curtain / Side-by-Side / Diff Heatmap (`1×/4×/10×`) + live SSIM**, zoom-aware **Render DPI**, **Pin A** A/B snapshot comparison, **OCR text-box overlay**, **Hold Original (`Space`)**, classification page filter, bulk **Range…** per-page overrides, **Fast / Balanced / Exact** Output Size Estimator, **Compress This PDF** button, and object-graph **Size Breakdown** chart & table.
+  - **Main-Screen Per-File Overrides**: Assign different presets or full custom settings to individual PDFs (or multi-selected batches) via the sticky **Global Defaults / Selected File** scope toggle bar at the top of the Settings Panel (with an accented Override Context Banner offering **Reset to Global** and **Copy to Global**, and non-destructive switching back to Global), inline per-row **Override** dropdowns (`Custom Override`), the **Edit Override / Reset to Global / Clear Page Overrides** strip below the queue, or the multi-select right-click context menu.
+  - **Modeless Live Before/After Inspector**: Stays open alongside the main window with a built-in **PDF switcher** (`◀` / `▶` + file dropdown + **Open PDF…**), collapsible full **Live Settings** drawer (embedding all 4 compression tabs, Preset CRUD, Target File Size, non-destructive `Global Defaults` / `This File` scope bar, unified scrolling with auto-height tabs & wheel-scroll guard), debounced cancellable **Auto Preview**, **Split Curtain / Side-by-Side / Diff Heatmap (`1×/4×/10×`) + live SSIM**, zoom-aware **Render DPI**, **Pin A** A/B snapshot comparison, **OCR text-box overlay**, **Hold Original (`Space`)**, classification page filter, bulk **Range…** per-page overrides, compact tab-corner **Fast / Balanced / Exact** Output Size Estimator with dynamic footer readout, **Compress This PDF** button, and object-graph **Size Breakdown** chart & resizable table.
 
 ## Documentation & Releases
 
 - Full documentation lives under [docs/](docs/README.md):
   - [Desktop GUI User Guide](docs/user-guide.md)
   - [CLI Reference](docs/cli-reference.md)
+  - [Understanding PDF Compression](docs/pdf-compression-guide.md)
   - [Compression Pipeline & Presets](docs/compression-pipeline.md)
   - [Installation & External Tools](docs/installation.md)
   - [Architecture & Python API](docs/architecture.md)
   - [Development, Testing & Packaging](docs/development.md)
-- Latest Windows release notes & checksums: [releases/v1.1.1/RELEASE_NOTES.md](releases/v1.1.1/RELEASE_NOTES.md)
+- Latest Windows release notes & checksums: [releases/v1.1.2/RELEASE_NOTES.md](releases/v1.1.2/RELEASE_NOTES.md)
 
 ## Quick Start (Windows)
 

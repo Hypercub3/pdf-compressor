@@ -39,7 +39,7 @@ python -m pytest -v
 - **`tests/test_cli_and_ui.py`**:
   - End-to-end CLI `compress` and `analyze --json` tests (including PDF 1.3 CCITT G4 enforcement).
   - Real Ghostscript pipeline integration test (automatically skipped if Ghostscript is not installed).
-  - Offscreen PySide6 GUI tests (`QT_QPA_PLATFORM=offscreen`) exercising `MainWindow`, `SettingsPanel` codec controls, sidebar horizontal fit without scrollbars, two-way keyboard-editable slider spinboxes, engine-aware auto-dimming and dynamic disabled-state hover tooltips, main-screen per-file overrides (inline dropdown, Pin Current Settings, Load into Panel, Reset to Global, Clear Page Overrides), **Clear Selected** / `Delete` queue removal (skipping active jobs), modeless `InspectorDialog` live two-way settings sync & Edit Scope (`Global` vs. `This File Only`), PDF switching, rapid page-flipping thread safety, Diff Heatmap + SSIM, OCR overlay, Baseline A pinning, dynamic Render DPI, `Exact` size estimation, and rich HTML hover tooltips.
+  - Offscreen PySide6 GUI tests (`QT_QPA_PLATFORM=offscreen`) exercising `MainWindow`, `SettingsPanel` codec controls, sidebar horizontal fit without scrollbars, two-way keyboard-editable slider spinboxes, engine-aware auto-dimming and dynamic disabled-state hover tooltips, scope-based per-file overrides (`Global Defaults` vs. `Selected File` scope bar, inline dropdown, per-file Target File Size & Cleanup overrides, `Copy to Global`, `Reset to Global`, `Clear Page Overrides`), **Clear Selected** / `Delete` queue removal (skipping active jobs), modeless `InspectorDialog` live two-way settings sync with its full 4-tab `SettingsPanel` drawer & non-destructive scope switching, short-window unified scrolling (`_AutoHeightTabWidget` + tab-corner estimate controls), PDF switching, rapid page-flipping thread safety, Diff Heatmap + SSIM, OCR overlay, Baseline A pinning, dynamic Render DPI, `Exact` size estimation, and rich HTML hover tooltips.
 
 Run a targeted subset:
 
@@ -82,7 +82,7 @@ python build_exe.py --onefile
 
 ## 4. Release Packaging & Checksums
 
-When preparing a release (e.g., `releases/v1.1.1/`):
+When preparing a release (e.g., `releases/v1.1.2/`):
 
 1. Bump `__version__` in `src/pdf_compressor/__init__.py` and `version` in `pyproject.toml`.
 2. Run `python -m pytest -v` and confirm all tests pass.
@@ -90,5 +90,5 @@ When preparing a release (e.g., `releases/v1.1.1/`):
 4. Generate SHA-256 verification checksums in PowerShell:
 
 ```powershell
-Get-FileHash .\PDFCompressor-v1.1.1-win64-portable.zip, .\PDFCompressor-v1.1.1-win64.exe -Algorithm SHA256
+Get-FileHash .\PDFCompressor-v1.1.2-win64-portable.zip, .\PDFCompressor-v1.1.2-win64.exe -Algorithm SHA256
 ```

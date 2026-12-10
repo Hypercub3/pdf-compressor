@@ -754,50 +754,100 @@ def test_pyside6_main_screen_per_file_overrides_and_inspector_scope(tmp_path: Pa
     assert j0.override_label == "Web / Screen"
     assert j1 is not None and j1.settings_override is None
 
-    # 2. Select row 1, adjust global quality to 42, and click "Pin Current Settings"
+    # 2. Set Global quality to 91, select row 1 -> stays in Global Defaults until switched
+    win.settings_panel.slider_quality.setValue(91)
+    app.processEvents()
+    assert win._global_settings.images.quality == 91
+
     win.queue_widget.table.selectRow(1)
     app.processEvents()
-    win.settings_panel.slider_quality.setValue(42)
+    assert win.settings_panel.edit_scope() == "global"
+    assert win.settings_panel.btn_scope_file.isEnabled() is True
+
+    # Switch SettingsPanel into Selected File scope and edit quality + Target File Size + Cleanup
+    win.settings_panel.btn_scope_file.click()
     app.processEvents()
-    win.btn_pin_override.click()
+    assert win.settings_panel.edit_scope() == "file"
+    assert win.settings_panel.override_banner.isHidden() is False
+    assert "Batch" in win.settings_panel.tabs.tabText(4)
+
+    win.settings_panel.slider_quality.setValue(42)
+    win.settings_panel.rb_target_mode.setChecked(True)
+    win.settings_panel.spin_target_mb.setValue(3.5)
+    win.settings_panel.chk_strip_bookmarks.setChecked(True)
     app.processEvents()
 
     j1 = win.queue_widget.get_job(jobs[1].id)
     assert j1 is not None and j1.settings_override is not None
     assert j1.settings_override.images.quality == 42
+    assert j1.settings_override.target_size.enabled is True
+    assert j1.settings_override.target_size.target_mb == pytest.approx(3.5)
+    assert j1.settings_override.cleanup.strip_bookmarks is True
     assert j1.override_label == "Custom"
 
-    # Changing global quality afterwards does not alter row 1's pinned override
-    win.settings_panel.slider_quality.setValue(91)
+    # Global Defaults must remain completely untouched
+    assert win._global_settings.images.quality == 91
+    assert win._global_settings.target_size.enabled is False
+    assert win._global_settings.cleanup.strip_bookmarks is False
+
+    # Switching back to Global Defaults restores untouched global values without losing row 1's override
+    win.settings_panel.btn_scope_global.click()
     app.processEvents()
+    assert win.settings_panel.edit_scope() == "global"
+    assert win.settings_panel.override_banner.isHidden() is True
+    assert win.settings_panel.slider_quality.value() == 91
+    assert win.settings_panel.rb_target_mode.isChecked() is False
     assert j1.settings_override.images.quality == 42
 
-    # 3. Open Inspector on row 1 -> loads row 1's pinned override in "This File Only" scope
+    # 3. Open Inspector on row 1 -> loads full SettingsPanel drawer (4 tabs) in "file" scope
     win._open_inspector(j1.id)
     dlg = win._inspector_dialog
     assert dlg is not None
     if dlg._analyze_worker is not None:
         dlg._analyze_worker.wait(5000)
     app.processEvents()
+    assert dlg.live_drawer.tabs.count() == 4
     assert dlg.live_drawer.edit_scope() == "file"
     assert dlg.settings.images.quality == 42
     assert dlg.live_drawer.slider_quality.value() == 42
+    assert dlg.live_drawer.rb_target_mode.isChecked() is True
+    assert dlg.live_drawer.chk_strip_bookmarks.isChecked() is True
 
-    # Editing quality in "This File Only" scope updates row 1's override without touching global SettingsPanel
+    # Editing quality in Inspector's "file" scope updates row 1's override without touching Global Defaults
     dlg.live_drawer.slider_quality.setValue(55)
     app.processEvents()
     assert j1.settings_override.images.quality == 55
+    assert win._global_settings.images.quality == 91
     assert win.settings_panel.slider_quality.value() == 91
 
-    # Load into Panel loads row 1's override (55) into global SettingsPanel
-    win.btn_load_override.click()
+    # Switching Inspector scope to Global Defaults is NON-DESTRUCTIVE (preserves row 1's override!)
+    dlg.live_drawer.btn_scope_global.click()
     app.processEvents()
-    assert win.settings_panel.slider_quality.value() == 55
+    assert dlg.live_drawer.edit_scope() == "global"
+    assert dlg.live_drawer.slider_quality.value() == 91
+    assert j1.settings_override is not None
+    assert j1.settings_override.images.quality == 55
 
-    # Switching Inspector scope back to Global clears row 1's file override
-    dlg.live_drawer.combo_edit_scope.setCurrentIndex(0)  # global
+    # Switching back to This File restores row 1's override (55), and explicit Reset to Global clears it
+    dlg.live_drawer.btn_scope_file.click()
+    app.processEvents()
+    assert dlg.live_drawer.edit_scope() == "file"
+    assert dlg.live_drawer.slider_quality.value() == 55
+
+    dlg.live_drawer.btn_scope_reset.click()
     app.processEvents()
     assert j1.settings_override is None
+    assert dlg.live_drawer.slider_quality.value() == 91
+
+    # Copy to Global from File scope promotes file tweaks to Global Defaults
+    dlg.live_drawer.slider_quality.setValue(64)
+    app.processEvents()
+    assert j1.settings_override is not None and j1.settings_override.images.quality == 64
+    assert win._global_settings.images.quality == 91
+    dlg.live_drawer.btn_scope_copy_global.click()
+    app.processEvents()
+    assert win._global_settings.images.quality == 64
+    assert win.settings_panel.slider_quality.value() == 64
 
     # 4. Page overrides & Reset to Global via main-screen strip on row 0
     j0.page_overrides = {0: PageOverride.FORCE_1BIT_CCITT}
@@ -866,5 +916,88 @@ def test_pyside6_main_screen_per_file_overrides_and_inspector_scope(tmp_path: Pa
     dlg.close()
     win.close()
     app.processEvents()
+
+
+def test_pyside6_inspector_live_settings_unified_scroll_fits_short_window(tmp_path: Path) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication, QScrollArea
+
+    from pdf_compressor.ui.inspector_dialog import InspectorDialog
+    from pdf_compressor.ui.main_window import MainWindow
+    from pdf_compressor.ui.theme import apply_theme
+
+    pdf_path = tmp_path / "short_win.pdf"
+    doc = fitz.open()
+    _insert_scanned_page_with_ocr(doc, _make_color_photo_image(400, 500), ocr_text="Short Window Test")
+    doc.save(str(pdf_path))
+    doc.close()
+
+    app = QApplication.instance() or QApplication([])
+    assert isinstance(app, QApplication)
+    apply_theme(app, dark=True)
+
+    win = MainWindow()
+    job = JobItem(
+        input_path=str(pdf_path),
+        page_count=1,
+        original_size=pdf_path.stat().st_size,
+        settings_override=win.settings_panel.collect_settings(),
+        override_label="Custom",
+    )
+    dlg = InspectorDialog(
+        job, win.settings_panel.collect_settings(), win.settings_panel.collect_tool_paths(), parent=win
+    )
+    dlg.resize(1280, 700)
+    dlg.show()
+    dlg.btn_live_settings.setChecked(True)
+    dlg.live_drawer.rb_target_mode.setChecked(True)
+    app.processEvents()
+
+    # Estimate bar stays unclipped in the left tab corner
+    assert dlg.tabs.cornerWidget(Qt.Corner.TopRightCorner) is dlg._estimate_controls
+    assert dlg._estimate_controls.height() >= 24
+    assert dlg.btn_estimate.y() >= 0
+    assert dlg.btn_estimate.y() + dlg.btn_estimate.height() <= dlg._estimate_controls.height()
+    assert dlg.btn_estimate.height() >= dlg.btn_estimate.sizeHint().height()
+    assert dlg.combo_estimate_mode.y() >= 0
+    assert dlg.combo_estimate_mode.y() + dlg.combo_estimate_mode.height() <= dlg._estimate_controls.height()
+
+    # Scope bar stays sticky & unclipped at top of live_drawer, above single unified QScrollArea
+    ld = dlg.live_drawer
+    assert ld._body_scroll is not None
+    assert isinstance(ld._body_scroll, QScrollArea)
+    assert ld._body_scroll.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+    assert ld.scope_bar.y() >= 0
+    assert ld.scope_bar.height() >= 28
+    assert ld._body_scroll.y() >= ld.scope_bar.y() + ld.scope_bar.height()
+    assert ld._body_scroll.viewport().height() > 200
+
+    # No nested QScrollAreas inside unified-scroll tabs
+    for i in range(ld.tabs.count()):
+        assert not isinstance(ld.tabs.widget(i), QScrollArea)
+
+    # Switching from tall Images tab to shorter Structure tab shrinks tab widget height cleanly
+    ld.tabs.setCurrentIndex(0)
+    app.processEvents()
+    images_h = ld.tabs.sizeHint().height()
+    ld.tabs.setCurrentIndex(2)
+    app.processEvents()
+    structure_h = ld.tabs.sizeHint().height()
+    assert images_h > structure_h + 100
+
+    # Scrollable content fits horizontally without triggering horizontal overflow
+    inner = ld._body_scroll.widget()
+    assert inner is not None
+    assert ld._body_scroll.horizontalScrollBar().isVisible() is False
+    if ld.fontMetrics().horizontalAdvance("a") <= 8:
+        assert inner.minimumSizeHint().width() <= ld._body_scroll.viewport().width()
+
+    if dlg._analyze_worker is not None:
+        dlg._analyze_worker.wait(5000)
+    dlg.close()
+    win.close()
+    app.processEvents()
+
 
 

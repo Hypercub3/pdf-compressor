@@ -212,6 +212,50 @@ QFrame#EstimateBar {
     border-radius: 6px;
     padding: 6px 10px;
 }
+QFrame#ScopeToggleBar {
+    background-color: #12151B;
+    border: 1px solid #2C3240;
+    border-radius: 7px;
+}
+QPushButton#ScopeBtnGlobal, QPushButton#ScopeBtnFile {
+    background-color: transparent;
+    color: #9CA3AF;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    padding: 3px 8px;
+    font-weight: 500;
+}
+QPushButton#ScopeBtnGlobal:hover, QPushButton#ScopeBtnFile:hover {
+    background-color: #1E2430;
+    color: #E5E7EB;
+}
+QPushButton#ScopeBtnGlobal:checked {
+    background-color: #2563EB;
+    color: #FFFFFF;
+    border: 1px solid #3B82F6;
+    font-weight: 600;
+}
+QPushButton#ScopeBtnFile:checked {
+    background-color: #164E63;
+    color: #E0F2FE;
+    border: 1px solid #0EA5E9;
+    font-weight: 600;
+}
+QPushButton#ScopeBtnFile:disabled {
+    color: #525B6E;
+    background-color: transparent;
+    border-color: transparent;
+}
+QFrame#OverrideBanner {
+    background-color: #142430;
+    border: 1px solid #1E4E68;
+    border-radius: 7px;
+}
+QFrame#OverrideAccentLine {
+    background-color: #0284C7;
+    border: none;
+    border-radius: 1px;
+}
 QLabel#BadgeLabel {
     background-color: #1E3A5F;
     color: #BFDBFE;
@@ -432,6 +476,50 @@ QFrame#EstimateBar {
     border: 1px solid #BFDBFE;
     border-radius: 6px;
     padding: 6px 10px;
+}
+QFrame#ScopeToggleBar {
+    background-color: #E9EEF5;
+    border: 1px solid #CBD5E1;
+    border-radius: 7px;
+}
+QPushButton#ScopeBtnGlobal, QPushButton#ScopeBtnFile {
+    background-color: transparent;
+    color: #475569;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    padding: 3px 8px;
+    font-weight: 500;
+}
+QPushButton#ScopeBtnGlobal:hover, QPushButton#ScopeBtnFile:hover {
+    background-color: #DCE3EE;
+    color: #0F172A;
+}
+QPushButton#ScopeBtnGlobal:checked {
+    background-color: #2563EB;
+    color: #FFFFFF;
+    border: 1px solid #1D4ED8;
+    font-weight: 600;
+}
+QPushButton#ScopeBtnFile:checked {
+    background-color: #0284C7;
+    color: #FFFFFF;
+    border: 1px solid #0369A1;
+    font-weight: 600;
+}
+QPushButton#ScopeBtnFile:disabled {
+    color: #94A3B8;
+    background-color: transparent;
+    border-color: transparent;
+}
+QFrame#OverrideBanner {
+    background-color: #F0F9FF;
+    border: 1px solid #7DD3FC;
+    border-radius: 7px;
+}
+QFrame#OverrideAccentLine {
+    background-color: #0284C7;
+    border: none;
+    border-radius: 1px;
 }
 QLabel#BadgeLabel {
     background-color: #DBEAFE;

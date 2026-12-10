@@ -38,10 +38,10 @@ PDF Compressor/
     │   ├── image_codecs.py         # Content profiling, JPEG/Indexed Flate shootouts, SMask, CMYK->sRGB, SSIM, off-page crop
     │   └── fonts.py                # PyMuPDF native font subsetting & zero-byte `3 Tr` OCR font stripping
     └── ui/
-        ├── main_window.py          # Main PySide6 window, toolbar, Selected-File Override strip, modeless Inspector sync
-        ├── queue_widget.py         # Drag-and-drop batch queue with inline Override dropdowns, multi-select menu & progress
-        ├── settings_panel.py       # Preset/Engine card, Target File-Size box, keyboard-editable sliders & 5 settings tabs
-        ├── inspector_dialog.py     # Modeless live Inspector (PDF switcher, Live Settings drawer, Diff Heatmap/SSIM, OCR overlay, Estimator, Size Breakdown)
+        ├── main_window.py          # Main PySide6 window, toolbar, Global/File scope controller, override strip, modeless Inspector sync
+        ├── queue_widget.py         # Drag-and-drop batch queue with resizable columns, inline Override dropdowns, multi-select menu & progress
+        ├── settings_panel.py       # Reusable settings panel (Global/File scope bar, Override banner, Preset/Engine/Target card, sliders, unified-scroll & 4–5 tabs)
+        ├── inspector_dialog.py     # Modeless live Inspector (PDF switcher, tab-corner Estimator, full SettingsPanel Live drawer, Diff Heatmap/SSIM, OCR overlay, Size Breakdown)
         ├── theme.py                # Fusion Dark & Light QSS stylesheets and category chart color tokens
         └── tooltips.py             # Rich HTML hover tooltip builders for all controls, cells, and chart segments
 ```

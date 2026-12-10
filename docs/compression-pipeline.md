@@ -2,6 +2,8 @@
 
 This document details the six built-in presets and the algorithms behind PDF Compressor's hybrid engines.
 
+> **New to PDF compression concepts?** Start with [Understanding PDF Compression](pdf-compression-guide.md) for a guide to PDF structure, scanned vs. born-digital documents, vector text, engine trade-offs, image codecs, and choosing the best strategy by content type.
+
 ---
 
 ## 1. Built-In Presets Comparison

@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 
 from pdf_compressor.core.models import (
     CompressionResult,
+    CompressionSettings,
     JobItem,
     JobStatus,
     PassTelemetry,
@@ -86,12 +87,17 @@ class MainWindow(QMainWindow):
         self._dark_theme = bool(prefs.get("dark_theme", True))
         self._inspector_dialog: InspectorDialog | None = None
         self._syncing_inspector_settings = False
+        self._syncing_panel_scope = False
+        self._panel_scope: str = "global"
+        self._global_settings: CompressionSettings = CompressionSettings()
 
         default_workers = max(1, (os.cpu_count() or 2) // 2)
         self.runner = BatchRunner(max_workers=int(prefs.get("workers", default_workers)))
 
         self._build_toolbar(default_workers, prefs)
         self._build_central_layout()
+        self._global_settings = self.settings_panel.collect_settings()
+        self._sync_panel_scope_ui()
 
         # Connect worker signals to main-thread slots
         self.sig_job_status.connect(self._on_job_status)
@@ -246,8 +252,7 @@ class MainWindow(QMainWindow):
         self.queue_widget.selection_changed.connect(self._on_queue_selection_changed)
         self.queue_widget.override_preset_changed.connect(self._on_row_override_preset_changed)
         self.queue_widget.assign_preset_requested.connect(self._on_bulk_assign_preset)
-        self.queue_widget.pin_override_requested.connect(self._pin_settings_to_jobs)
-        self.queue_widget.load_override_requested.connect(self._load_job_override_into_panel)
+        self.queue_widget.edit_override_requested.connect(self._enter_file_override_scope)
         self.queue_widget.reset_override_requested.connect(self._reset_jobs_to_global)
         self.queue_widget.clear_page_overrides_requested.connect(self._clear_jobs_page_overrides)
         left_lay.addWidget(self.queue_widget, stretch=5)
@@ -260,25 +265,13 @@ class MainWindow(QMainWindow):
         set_tooltip(self.lbl_selected_override, MAIN_TOOLTIPS["lbl_selected_override"])
         ov_bar.addWidget(self.lbl_selected_override, stretch=1)
 
-        self.btn_pin_override = QPushButton("Pin Current Settings")
-        self.btn_pin_override.setObjectName("ActionBtn")
-        self.btn_pin_override.setFixedHeight(26)
-        self.btn_pin_override.setEnabled(False)
-        set_tooltip(self.btn_pin_override, MAIN_TOOLTIPS["btn_pin_override"])
-        self.btn_pin_override.clicked.connect(
-            lambda: self._pin_settings_to_jobs(self.queue_widget.selected_job_ids())
-        )
-        ov_bar.addWidget(self.btn_pin_override)
-
-        self.btn_load_override = QPushButton("Load into Panel")
-        self.btn_load_override.setObjectName("ActionBtn")
-        self.btn_load_override.setFixedHeight(26)
-        self.btn_load_override.setEnabled(False)
-        set_tooltip(self.btn_load_override, MAIN_TOOLTIPS["btn_load_override"])
-        self.btn_load_override.clicked.connect(
-            lambda: self._load_job_override_into_panel(self.queue_widget.selected_job_id())
-        )
-        ov_bar.addWidget(self.btn_load_override)
+        self.btn_edit_override = QPushButton("Edit Override")
+        self.btn_edit_override.setObjectName("ActionBtn")
+        self.btn_edit_override.setFixedHeight(26)
+        self.btn_edit_override.setEnabled(False)
+        set_tooltip(self.btn_edit_override, MAIN_TOOLTIPS["btn_edit_override"])
+        self.btn_edit_override.clicked.connect(self._toggle_selected_override_edit)
+        ov_bar.addWidget(self.btn_edit_override)
 
         self.btn_reset_override = QPushButton("Reset to Global")
         self.btn_reset_override.setObjectName("ActionBtn")
@@ -328,7 +321,12 @@ class MainWindow(QMainWindow):
         self.settings_panel.settings_changed.connect(self._on_settings_panel_changed)
         self.settings_panel.presets_changed.connect(self._on_presets_changed)
         self.settings_panel.tools_changed.connect(self._refresh_tool_banner)
-        self.settings_panel.tools_changed.connect(self._on_settings_panel_changed)
+        self.settings_panel.tools_changed.connect(self._on_tools_changed)
+        self.settings_panel.scope_requested.connect(self._on_panel_scope_requested)
+        self.settings_panel.reset_override_requested.connect(
+            lambda: self._reset_jobs_to_global(self.queue_widget.selected_job_ids())
+        )
+        self.settings_panel.copy_to_global_requested.connect(self._copy_current_override_to_global)
         self.queue_widget.set_presets(self.settings_panel.presets())
 
         splitter.addWidget(left_pane)
@@ -457,7 +455,7 @@ class MainWindow(QMainWindow):
             )
             return
 
-        settings = self.settings_panel.collect_settings()
+        settings = self._global_settings.clone()
         out_settings = self.settings_panel.collect_output_settings()
         tool_paths = self.settings_panel.collect_tool_paths()
         workers = self.spin_workers.value()
@@ -514,6 +512,7 @@ class MainWindow(QMainWindow):
         set_tooltip(self.btn_pause, MAIN_TOOLTIPS["pause_batch"])
         self.btn_cancel.setEnabled(running)
         self.spin_workers.setEnabled(not running)
+        self._sync_panel_scope_ui()
         self._refresh_selected_override_bar()
         if self._inspector_dialog is not None:
             self._inspector_dialog.set_compress_busy(running)
@@ -603,6 +602,14 @@ class MainWindow(QMainWindow):
 
     def _on_queue_selection_changed(self, job_id: str) -> None:
         self.btn_inspect_sel.setEnabled(bool(job_id))
+        if self._panel_scope == "file":
+            ids = self.queue_widget.selected_job_ids()
+            if not ids:
+                self._switch_panel_to_global()
+            else:
+                self._load_selected_jobs_into_file_scope(ids)
+        else:
+            self._sync_panel_scope_ui()
         self._refresh_selected_override_bar()
         if (
             job_id
@@ -618,19 +625,142 @@ class MainWindow(QMainWindow):
         presets = self.settings_panel.presets()
         self.queue_widget.set_presets(presets)
         if self._inspector_dialog is not None and self._inspector_dialog.isVisible():
-            self._inspector_dialog.live_drawer.set_presets(presets)
+            self._inspector_dialog.sync_presets_from_main()
+
+    def _on_tools_changed(self) -> None:
+        if self._inspector_dialog is not None and self._inspector_dialog.isVisible():
+            self._inspector_dialog.sync_settings_from_main(
+                self._global_settings.clone(),
+                tool_paths=self.settings_panel.collect_tool_paths(),
+            )
+
+    def _selected_jobs(self) -> list[JobItem]:
+        ids = self.queue_widget.selected_job_ids()
+        return [j for i in ids if (j := self.queue_widget.get_job(i)) is not None]
+
+    def _format_file_scope_tab_text(self, jobs: list[JobItem]) -> str:
+        if not jobs:
+            return "Selected File"
+        if len(jobs) == 1:
+            name = Path(jobs[0].input_path).name
+            if len(name) > 22:
+                name = f"{name[:19]}..."
+            return f"File: {name}"
+        return f"{len(jobs)} Selected Files"
+
+    def _sync_panel_scope_ui(self) -> None:
+        jobs = self._selected_jobs()
+        tab_text = self._format_file_scope_tab_text(jobs)
+        if self._panel_scope == "file" and not jobs:
+            self._panel_scope = "global"
+
+        if self._panel_scope == "file":
+            has_any_ov = any(j.settings_override is not None for j in jobs)
+            if len(jobs) == 1:
+                fname = Path(jobs[0].input_path).name
+                if jobs[0].settings_override is not None:
+                    title = f"Editing Override: {fname}"
+                    subtitle = "Global Defaults are preserved — changes apply only to this file."
+                else:
+                    title = f"File Scope: {fname}"
+                    subtitle = "Inheriting Global Defaults — edit any setting below to create a per-file override."
+            else:
+                title = f"Editing Override: {len(jobs)} Selected Files"
+                subtitle = "Global Defaults are preserved — edits apply to all selected files."
+            self.settings_panel.set_scope_ui(
+                "file",
+                file_tab_text=tab_text,
+                banner_title=title,
+                banner_subtitle=subtitle,
+                file_enabled=True,
+                has_override=has_any_ov,
+                can_reset=not self.runner.is_running,
+                can_copy_global=not self.runner.is_running,
+            )
+        else:
+            self.settings_panel.set_scope_ui(
+                "global",
+                file_tab_text=tab_text,
+                file_enabled=bool(jobs),
+                has_override=False,
+            )
+
+    def _switch_panel_to_global(self) -> None:
+        self._panel_scope = "global"
+        self._syncing_panel_scope = True
+        try:
+            self.settings_panel.apply_external_settings(self._global_settings)
+        finally:
+            self._syncing_panel_scope = False
+        self._sync_panel_scope_ui()
+        self._refresh_selected_override_bar()
+
+    def _load_selected_jobs_into_file_scope(self, job_ids: list[str]) -> None:
+        jobs = [j for i in job_ids if (j := self.queue_widget.get_job(i)) is not None]
+        if not jobs:
+            self._switch_panel_to_global()
+            return
+        self._panel_scope = "file"
+        primary = jobs[0]
+        src = primary.settings_override if primary.settings_override is not None else self._global_settings
+        self._syncing_panel_scope = True
+        try:
+            self.settings_panel.apply_external_settings(src)
+        finally:
+            self._syncing_panel_scope = False
+        self._sync_panel_scope_ui()
+        self._refresh_selected_override_bar()
+
+    def _on_panel_scope_requested(self, scope: str) -> None:
+        if scope == "global":
+            self._switch_panel_to_global()
+            return
+        ids = self.queue_widget.selected_job_ids()
+        if not ids:
+            self._sync_panel_scope_ui()
+            return
+        self._load_selected_jobs_into_file_scope(ids)
+
+    def _enter_file_override_scope(self, job_ids: list[str]) -> None:
+        if not job_ids:
+            return
+        self._load_selected_jobs_into_file_scope(job_ids)
+
+    def _toggle_selected_override_edit(self) -> None:
+        if self._panel_scope == "file":
+            self._switch_panel_to_global()
+        else:
+            ids = self.queue_widget.selected_job_ids()
+            if ids:
+                self._enter_file_override_scope(ids)
+
+    def _copy_current_override_to_global(self) -> None:
+        if self._panel_scope != "file":
+            return
+        self._global_settings = self.settings_panel.collect_settings()
+        if self._inspector_dialog is not None and self._inspector_dialog.isVisible():
+            self._inspector_dialog.sync_settings_from_main(
+                self._global_settings.clone(),
+                tool_paths=self.settings_panel.collect_tool_paths(),
+            )
+        self._append_log(
+            f"Copied file override settings into Global Defaults "
+            f"(engine={self._global_settings.engine.value}, Q={self._global_settings.images.quality})."
+        )
 
     def _refresh_selected_override_bar(self) -> None:
-        ids = self.queue_widget.selected_job_ids()
-        jobs = [self.queue_widget.get_job(i) for i in ids]
-        jobs = [j for j in jobs if j is not None]
+        jobs = self._selected_jobs()
         if not jobs:
+            if self._panel_scope == "file":
+                self._switch_panel_to_global()
+                return
             self.lbl_selected_override.setText("File Override: Select a file in the queue")
             self.btn_clear_selected.setEnabled(False)
-            self.btn_pin_override.setEnabled(False)
-            self.btn_load_override.setEnabled(False)
+            self.btn_edit_override.setEnabled(False)
+            self.btn_edit_override.setText("Edit Override")
             self.btn_reset_override.setEnabled(False)
             self.btn_clear_page_ov.setEnabled(False)
+            self._sync_panel_scope_ui()
             return
 
         has_any_removable = any(
@@ -639,14 +769,16 @@ class MainWindow(QMainWindow):
         has_any_file_ov = any(j.settings_override is not None for j in jobs)
         has_any_page_ov = any(bool(j.page_overrides) for j in jobs)
         self.btn_clear_selected.setEnabled(has_any_removable)
-        self.btn_pin_override.setEnabled(not self.runner.is_running)
-        self.btn_load_override.setEnabled(len(jobs) == 1 and jobs[0].settings_override is not None)
+        self.btn_edit_override.setEnabled(not self.runner.is_running)
+        self.btn_edit_override.setText(
+            "Back to Global" if self._panel_scope == "file" else "Edit Override"
+        )
         self.btn_reset_override.setEnabled(has_any_file_ov and not self.runner.is_running)
         self.btn_clear_page_ov.setEnabled(has_any_page_ov and not self.runner.is_running)
 
         if len(jobs) == 1:
             j = jobs[0]
-            ov_name = j.override_label or "Custom" if j.settings_override is not None else "Global"
+            ov_name = j.override_label or "Custom Override" if j.settings_override is not None else "Global"
             pg_txt = f" • {len(j.page_overrides)} page override(s)" if j.page_overrides else ""
             self.lbl_selected_override.setText(f"Selected: {ov_name}{pg_txt}")
         else:
@@ -687,42 +819,13 @@ class MainWindow(QMainWindow):
         if updated:
             lbl = preset_obj.name if preset_obj is not None else "Global (Default)"
             self._append_log(f"Assigned profile override '{lbl}' to {updated} file(s).")
+        if self._panel_scope == "file":
+            sel_ids = self.queue_widget.selected_job_ids()
+            if sel_ids and sel_ids[0] in job_ids:
+                self._load_selected_jobs_into_file_scope(sel_ids)
+                return
+        self._sync_panel_scope_ui()
         self._refresh_selected_override_bar()
-
-    def _pin_settings_to_jobs(self, job_ids: list[str]) -> None:
-        if not job_ids:
-            return
-        snap = self.settings_panel.collect_settings()
-        cur_preset = self.settings_panel.current_preset()
-        label = "Custom"
-        if cur_preset is not None and cur_preset.settings.to_dict() == snap.to_dict():
-            label = cur_preset.name
-        updated = 0
-        for jid in job_ids:
-            job = self.queue_widget.get_job(jid)
-            if job is None:
-                continue
-            job.settings_override = snap.clone()
-            job.override_label = label
-            self.queue_widget.update_job(job)
-            if self._inspector_dialog is not None and self._inspector_dialog.isVisible():
-                self._inspector_dialog.sync_job_override_from_main(job)
-            updated += 1
-        if updated:
-            self._append_log(
-                f"Pinned settings override ({label}, engine={snap.engine.value}, Q={snap.images.quality}) "
-                f"to {updated} file(s)."
-            )
-        self._refresh_selected_override_bar()
-
-    def _load_job_override_into_panel(self, job_id: str) -> None:
-        job = self.queue_widget.get_job(job_id)
-        if job is None or job.settings_override is None:
-            return
-        self.settings_panel.apply_external_settings(job.settings_override)
-        self._append_log(
-            f"Loaded file override ({job.override_label or 'Custom'}) from {Path(job.input_path).name} into Settings Panel."
-        )
 
     def _reset_jobs_to_global(self, job_ids: list[str]) -> None:
         self._on_bulk_assign_preset(job_ids, "__global__")
@@ -751,6 +854,14 @@ class MainWindow(QMainWindow):
         job.settings_override = settings_override.clone() if settings_override is not None else None
         job.override_label = override_label
         self.queue_widget.update_job(job)
+        if self._panel_scope == "file" and self.queue_widget.selected_job_id() == job_id:
+            self._syncing_panel_scope = True
+            try:
+                target = job.settings_override if job.settings_override is not None else self._global_settings
+                self.settings_panel.apply_external_settings(target)
+            finally:
+                self._syncing_panel_scope = False
+        self._sync_panel_scope_ui()
         self._refresh_selected_override_bar()
 
     def _sync_inspector_jobs(self) -> None:
@@ -758,28 +869,63 @@ class MainWindow(QMainWindow):
             self._inspector_dialog.set_jobs(self.queue_widget.jobs())
 
     def _on_settings_panel_changed(self) -> None:
-        if self._syncing_inspector_settings:
+        if self._syncing_inspector_settings or self._syncing_panel_scope:
             return
-        if self._inspector_dialog is not None and self._inspector_dialog.isVisible():
-            self._inspector_dialog.sync_settings_from_main(
-                self.settings_panel.collect_settings(),
-                presets=self.settings_panel.presets(),
-                tool_paths=self.settings_panel.collect_tool_paths(),
-            )
+        snap = self.settings_panel.collect_settings()
+        if self._panel_scope == "global":
+            self._global_settings = snap.clone()
+            if self._inspector_dialog is not None and self._inspector_dialog.isVisible():
+                self._inspector_dialog.sync_settings_from_main(
+                    self._global_settings.clone(),
+                    tool_paths=self.settings_panel.collect_tool_paths(),
+                )
+            return
+
+        # File override scope: apply directly to selected job(s) without touching Global Defaults
+        jobs = self._selected_jobs()
+        if not jobs:
+            self._switch_panel_to_global()
+            return
+        cur_preset = self.settings_panel.current_preset()
+        label = "Custom"
+        if cur_preset is not None and cur_preset.settings.to_dict() == snap.to_dict():
+            label = cur_preset.name
+        for job in jobs:
+            job.settings_override = snap.clone()
+            job.override_label = label
+            self.queue_widget.update_job(job)
+            if self._inspector_dialog is not None and self._inspector_dialog.isVisible():
+                self._inspector_dialog.sync_job_override_from_main(job)
+        self._sync_panel_scope_ui()
+        self._refresh_selected_override_bar()
 
     def _on_inspector_settings_edited(self, settings) -> None:
+        self._global_settings = settings.clone()
+        if self._panel_scope != "global":
+            return
         self._syncing_inspector_settings = True
         try:
-            self.settings_panel.apply_external_settings(settings)
+            self.settings_panel.apply_external_settings(self._global_settings)
         finally:
             self._syncing_inspector_settings = False
 
     def _on_inspector_preset_selected(self, preset_id: str) -> None:
-        self._syncing_inspector_settings = True
-        try:
-            self.settings_panel.select_preset_by_id(preset_id)
-        finally:
-            self._syncing_inspector_settings = False
+        if self._panel_scope == "global":
+            self._syncing_inspector_settings = True
+            try:
+                self.settings_panel.select_preset_by_id(preset_id)
+                self._global_settings = self.settings_panel.collect_settings()
+            finally:
+                self._syncing_inspector_settings = False
+        else:
+            for p in self.settings_panel.presets():
+                if p.id == preset_id:
+                    self._global_settings = p.settings.clone()
+                    break
+
+    def _on_inspector_presets_changed(self) -> None:
+        self.settings_panel.sync_presets_from_store()
+        self.queue_widget.set_presets(self.settings_panel.presets())
 
     def _on_inspector_open_pdf(self, file_path: str) -> None:
         self._enqueue_paths([file_path])
@@ -803,16 +949,17 @@ class MainWindow(QMainWindow):
         job.result = None
         self.queue_widget.update_job(job)
 
-        settings = self.settings_panel.collect_settings()
+        settings = self._global_settings.clone()
         out_settings = self.settings_panel.collect_output_settings()
         tool_paths = self.settings_panel.collect_tool_paths()
         self._save_preferences()
         self._set_running_ui(True)
         self.overall_progress.setValue(0)
         self.lbl_overall.setText(f"Compressing {Path(job.input_path).name}...")
+        eff_preset = job.settings_override.preset_id if job.settings_override is not None else settings.preset_id
         self._append_log(
             f"Compressing single file from Inspector: {Path(job.input_path).name} "
-            f"(preset='{settings.preset_id}')..."
+            f"(preset='{eff_preset}')..."
         )
         self.runner.run_batch(
             jobs=[job],
@@ -843,8 +990,7 @@ class MainWindow(QMainWindow):
             self._inspector_dialog.set_jobs(self.queue_widget.jobs())
             self._inspector_dialog.switch_job(job)
             self._inspector_dialog.sync_settings_from_main(
-                self.settings_panel.collect_settings(),
-                presets=self.settings_panel.presets(),
+                self._global_settings.clone(),
                 tool_paths=self.settings_panel.collect_tool_paths(),
             )
             self._inspector_dialog.set_compress_busy(self.runner.is_running)
@@ -855,11 +1001,11 @@ class MainWindow(QMainWindow):
 
         dlg = InspectorDialog(
             job=job,
-            settings=self.settings_panel.collect_settings(),
+            settings=self._global_settings.clone(),
             tool_paths=self.settings_panel.collect_tool_paths(),
             parent=self,
             jobs=self.queue_widget.jobs(),
-            presets=self.settings_panel.presets(),
+            preset_store=self.preset_store,
         )
         dlg.setWindowFlag(Qt.WindowType.Window, True)
         dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
@@ -867,6 +1013,7 @@ class MainWindow(QMainWindow):
         dlg.file_override_updated.connect(self._on_inspector_file_override_updated)
         dlg.settings_edited.connect(self._on_inspector_settings_edited)
         dlg.preset_selected.connect(self._on_inspector_preset_selected)
+        dlg.presets_changed.connect(self._on_inspector_presets_changed)
         dlg.open_pdf_requested.connect(self._on_inspector_open_pdf)
         dlg.compress_job_requested.connect(self._compress_single_job_from_inspector)
         dlg.destroyed.connect(self._on_inspector_closed)

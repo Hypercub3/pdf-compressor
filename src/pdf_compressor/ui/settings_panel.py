@@ -5,10 +5,11 @@ from __future__ import annotations
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, Signal
 from PySide6.QtGui import QValidator
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QInputDialog,
@@ -152,6 +154,61 @@ def _wrap_scroll(inner: QWidget) -> QScrollArea:
     return scroll
 
 
+class _WheelScrollGuard(QObject):
+    """Prevent unfocused combos, spinboxes, and sliders from hijacking mouse-wheel scrolling."""
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.Wheel and isinstance(watched, QWidget):
+            if not watched.hasFocus():
+                event.ignore()
+                return True
+        return super().eventFilter(watched, event)
+
+
+class _AutoHeightTabWidget(QTabWidget):
+    """QTabWidget whose height tracks only the active tab so it fits cleanly inside an outer QScrollArea."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.currentChanged.connect(self._sync_page_policies)
+
+    def addTab(self, widget: QWidget, label: str) -> int:  # type: ignore[override]
+        idx = super().addTab(widget, label)
+        self._sync_page_policies()
+        return idx
+
+    def _sync_page_policies(self, *_args: object) -> None:
+        cur = self.currentIndex()
+        for i in range(self.count()):
+            page = self.widget(i)
+            if page is None:
+                continue
+            if i == cur:
+                page.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            else:
+                page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+            page.updateGeometry()
+        self.updateGeometry()
+
+    def _active_size(self, minimum: bool = False) -> QSize:
+        base = super().minimumSizeHint() if minimum else super().sizeHint()
+        page = self.currentWidget()
+        if page is None:
+            return base
+        bar_h = self.tabBar().sizeHint().height() if self.tabBar() is not None else 28
+        page_sz = page.minimumSizeHint() if minimum else page.sizeHint()
+        # Account for QTabWidget pane border/frame padding (~10 px)
+        h = max(bar_h + page_sz.height() + 10, bar_h + 40)
+        return QSize(base.width(), h)
+
+    def sizeHint(self) -> QSize:
+        return self._active_size(minimum=False)
+
+    def minimumSizeHint(self) -> QSize:
+        return self._active_size(minimum=True)
+
+
 def _configure_form(form: QFormLayout) -> None:
     """Ensure QFormLayout fields expand/shrink cleanly to fit the sidebar width."""
     form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
@@ -177,17 +234,124 @@ class SettingsPanel(QWidget):
     settings_changed = Signal()
     tools_changed = Signal()
     presets_changed = Signal()
+    scope_requested = Signal(str)  # "global" | "file"
+    reset_override_requested = Signal()
+    copy_to_global_requested = Signal()
 
-    def __init__(self, preset_store: PresetStore, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        preset_store: PresetStore,
+        parent: QWidget | None = None,
+        *,
+        include_output_tools: bool = True,
+        show_scope_bar: bool = True,
+        unified_scroll: bool = False,
+    ) -> None:
         super().__init__(parent)
         self.preset_store = preset_store
+        self._include_output_tools = include_output_tools
+        self._show_scope_bar = show_scope_bar
+        self._unified_scroll = unified_scroll
+        self._edit_scope: str = "global"
         self._presets: list[Preset] = []
         self._loading = False
         self._acrobat_base_tooltips: dict[QWidget, str] = {}
+        self._body_scroll: QScrollArea | None = None
+        self._wheel_guard: _WheelScrollGuard | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(4, 0, 0, 0)
         root.setSpacing(8)
+
+        # ---- Scope Toggle & Override Context Banner ----
+        self.scope_bar = QFrame()
+        self.scope_bar.setObjectName("ScopeToggleBar")
+        self.scope_bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        sb_lay = QHBoxLayout(self.scope_bar)
+        sb_lay.setContentsMargins(3, 3, 3, 3)
+        sb_lay.setSpacing(3)
+
+        self.btn_scope_global = QPushButton("Global Defaults")
+        self.btn_scope_global.setObjectName("ScopeBtnGlobal")
+        self.btn_scope_global.setCheckable(True)
+        self.btn_scope_global.setChecked(True)
+        self.btn_scope_global.setFixedHeight(28)
+        set_tooltip(self.btn_scope_global, SETTINGS_TOOLTIPS["btn_scope_global"])
+
+        self.btn_scope_file = QPushButton("Selected File")
+        self.btn_scope_file.setObjectName("ScopeBtnFile")
+        self.btn_scope_file.setCheckable(True)
+        self.btn_scope_file.setEnabled(False)
+        self.btn_scope_file.setFixedHeight(28)
+        set_tooltip(self.btn_scope_file, SETTINGS_TOOLTIPS["btn_scope_file"])
+
+        self._scope_group = QButtonGroup(self)
+        self._scope_group.setExclusive(True)
+        self._scope_group.addButton(self.btn_scope_global)
+        self._scope_group.addButton(self.btn_scope_file)
+        self.btn_scope_global.clicked.connect(lambda: self._on_scope_button_clicked("global"))
+        self.btn_scope_file.clicked.connect(lambda: self._on_scope_button_clicked("file"))
+
+        sb_lay.addWidget(self.btn_scope_global, stretch=1)
+        sb_lay.addWidget(self.btn_scope_file, stretch=1)
+        self.scope_bar.setVisible(show_scope_bar)
+        root.addWidget(self.scope_bar)
+
+        if self._unified_scroll:
+            body_host = QWidget()
+            body_lay = QVBoxLayout(body_host)
+            body_lay.setContentsMargins(0, 0, 2, 4)
+            body_lay.setSpacing(8)
+            self._body_scroll = _wrap_scroll(body_host)
+            root.addWidget(self._body_scroll, stretch=1)
+        else:
+            body_lay = root
+
+        self.override_banner = QFrame()
+        self.override_banner.setObjectName("OverrideBanner")
+        ob_lay = QHBoxLayout(self.override_banner)
+        ob_lay.setContentsMargins(10, 6, 8, 6)
+        ob_lay.setSpacing(6)
+
+        ob_text = QVBoxLayout()
+        ob_text.setContentsMargins(0, 0, 0, 0)
+        ob_text.setSpacing(2)
+        self.lbl_override_title = QLabel("Editing Override")
+        self.lbl_override_title.setWordWrap(True)
+        self.lbl_override_title.setStyleSheet("font-weight: 600;")
+        self.lbl_override_subtitle = QLabel("Global Defaults are preserved.")
+        self.lbl_override_subtitle.setObjectName("MutedLabel")
+        self.lbl_override_subtitle.setWordWrap(True)
+        ob_text.addWidget(self.lbl_override_title)
+        ob_text.addWidget(self.lbl_override_subtitle)
+        ob_lay.addLayout(ob_text, stretch=1)
+
+        ob_btns = QVBoxLayout()
+        ob_btns.setContentsMargins(0, 0, 0, 0)
+        ob_btns.setSpacing(4)
+        self.btn_scope_reset = QPushButton("Reset to Global")
+        self.btn_scope_reset.setObjectName("ActionBtn")
+        self.btn_scope_reset.setFixedHeight(24)
+        set_tooltip(self.btn_scope_reset, SETTINGS_TOOLTIPS["btn_scope_reset"])
+        self.btn_scope_reset.clicked.connect(self.reset_override_requested.emit)
+
+        self.btn_scope_copy_global = QPushButton("Copy to Global")
+        self.btn_scope_copy_global.setObjectName("ActionBtn")
+        self.btn_scope_copy_global.setFixedHeight(24)
+        set_tooltip(self.btn_scope_copy_global, SETTINGS_TOOLTIPS["btn_scope_copy_global"])
+        self.btn_scope_copy_global.clicked.connect(self.copy_to_global_requested.emit)
+
+        ob_btns.addWidget(self.btn_scope_reset)
+        ob_btns.addWidget(self.btn_scope_copy_global)
+        ob_lay.addLayout(ob_btns)
+        self.override_banner.setVisible(False)
+        body_lay.addWidget(self.override_banner)
+
+        self.override_accent_line = QFrame()
+        self.override_accent_line.setObjectName("OverrideAccentLine")
+        self.override_accent_line.setFixedHeight(2)
+        self.override_accent_line.setVisible(False)
+        body_lay.addWidget(self.override_accent_line)
 
         # ---- Preset & Mode Card ----
         preset_box = QGroupBox("Preset && Compression Mode")
@@ -313,19 +477,31 @@ class SettingsPanel(QWidget):
         self.target_box.setVisible(False)
         p_lay.addWidget(self.target_box)
 
-        root.addWidget(preset_box)
+        body_lay.addWidget(preset_box)
 
         # ---- Granular Settings Tabs ----
-        self.tabs = QTabWidget()
-        self.tabs.addTab(_wrap_scroll(self._build_images_tab()), "Images")
-        self.tabs.addTab(_wrap_scroll(self._build_mono_tab()), "1-Bit && JBIG2")
-        self.tabs.addTab(_wrap_scroll(self._build_structure_tab()), "Structure")
-        self.tabs.addTab(_wrap_scroll(self._build_cleanup_tab()), "Cleanup")
-        self.tabs.addTab(_wrap_scroll(self._build_output_tools_tab()), "Output && Tools")
+        if self._unified_scroll:
+            self.tabs: QTabWidget = _AutoHeightTabWidget()
+            wrap_tab = lambda page: page
+        else:
+            self.tabs = QTabWidget()
+            wrap_tab = _wrap_scroll
+        self.tabs.addTab(wrap_tab(self._build_images_tab()), "Images")
+        self.tabs.addTab(wrap_tab(self._build_mono_tab()), "1-Bit && JBIG2")
+        self.tabs.addTab(wrap_tab(self._build_structure_tab()), "Structure")
+        self.tabs.addTab(wrap_tab(self._build_cleanup_tab()), "Cleanup")
+        if self._include_output_tools:
+            self.tabs.addTab(wrap_tab(self._build_output_tools_tab()), "Output && Tools")
         self.tabs.tabBar().setToolTipDuration(TOOLTIP_PERSIST_MS)
         for idx, tip in SETTINGS_TAB_TOOLTIPS.items():
-            self.tabs.setTabToolTip(idx, tip)
-        root.addWidget(self.tabs, stretch=1)
+            if idx < self.tabs.count():
+                self.tabs.setTabToolTip(idx, tip)
+        if self._unified_scroll:
+            body_lay.addWidget(self.tabs)
+            body_lay.addStretch()
+            self._install_unified_wheel_guard()
+        else:
+            body_lay.addWidget(self.tabs, stretch=1)
 
         self._register_acrobat_tooltips(
             self.group_photo_mrc,
@@ -336,7 +512,8 @@ class SettingsPanel(QWidget):
 
         self._connect_live_change_signals()
         self._reload_presets(select_id="acrobat-max")
-        self.refresh_tool_status()
+        if self._include_output_tools:
+            self.refresh_tool_status()
 
     # ------------------------------------------------------------------
     # Tab Builders
@@ -415,7 +592,7 @@ class SettingsPanel(QWidget):
         form.addRow("Downsample Filter:", self.combo_filter)
         form.addRow("Image Codec:", self.combo_img_codec)
         form.addRow("JPEG / JP2 Quality:", q_row)
-        form.addRow("Perceptual SSIM Floor:", self.spin_ssim_floor)
+        form.addRow("SSIM Floor:", self.spin_ssim_floor)
         form.addRow("Color Conversion:", self.combo_color_conv)
 
         set_row_tooltip(form, pair_color, SETTINGS_TOOLTIPS["color_dpi_row"], apply_to_field=False)
@@ -505,7 +682,7 @@ class SettingsPanel(QWidget):
             1, 100, 70, spin_width=46
         )
 
-        fp.addRow("Mixed Text+Color Pages:", self.combo_mixed_mode)
+        fp.addRow("Mixed Pages:", self.combo_mixed_mode)
         fp.addRow("MRC Background DPI:", self.spin_mrc_bg_dpi)
         fp.addRow("Photo Target DPI:", self.spin_photo_dpi)
         fp.addRow("Photo / MRC Codec:", self.combo_photo_codec)
@@ -517,7 +694,8 @@ class SettingsPanel(QWidget):
         set_row_tooltip(fp, pq_row, SETTINGS_TOOLTIPS["photo_quality"])
         lay.addWidget(self.group_photo_mrc)
 
-        lay.addStretch()
+        if not self._unified_scroll:
+            lay.addStretch()
 
         self.chk_downsample.toggled.connect(self._sync_enabled_states)
         self.combo_mixed_mode.currentIndexChanged.connect(self._sync_enabled_states)
@@ -668,7 +846,8 @@ class SettingsPanel(QWidget):
         set_row_tooltip(fj, self.spin_jbig2_thresh, SETTINGS_TOOLTIPS["jbig2_thresh"])
         set_row_tooltip(fj, self.spin_jbig2_chunk, SETTINGS_TOOLTIPS["jbig2_chunk"])
         lay.addWidget(self.group_jbig2)
-        lay.addStretch()
+        if not self._unified_scroll:
+            lay.addStretch()
 
         self.combo_mono_codec.currentIndexChanged.connect(self._sync_enabled_states)
         self.combo_bin_method.currentIndexChanged.connect(self._sync_enabled_states)
@@ -742,7 +921,8 @@ class SettingsPanel(QWidget):
         ):
             opt_lay.addWidget(chk)
         lay.addWidget(g_opt)
-        lay.addStretch()
+        if not self._unified_scroll:
+            lay.addStretch()
         return w
 
     def _build_cleanup_tab(self) -> QWidget:
@@ -823,7 +1003,8 @@ class SettingsPanel(QWidget):
             elem_lay.addWidget(chk)
         elem_lay.addLayout(form)
         lay.addWidget(g_elem)
-        lay.addStretch()
+        if not self._unified_scroll:
+            lay.addStretch()
         return w
 
     def _build_output_tools_tab(self) -> QWidget:
@@ -940,7 +1121,8 @@ class SettingsPanel(QWidget):
         set_tooltip(self.edit_jbig2_path, SETTINGS_TOOLTIPS["jbig2_path"])
         set_tooltip(self.btn_jbig2_browse, SETTINGS_TOOLTIPS["btn_jbig2_browse"])
         lay.addWidget(g_tools)
-        lay.addStretch()
+        if not self._unified_scroll:
+            lay.addStretch()
 
         self.combo_out_mode.currentIndexChanged.connect(self._sync_enabled_states)
         return w
@@ -987,10 +1169,21 @@ class SettingsPanel(QWidget):
         if not self._loading:
             self.settings_changed.emit()
 
+    def _install_unified_wheel_guard(self) -> None:
+        """Prevent unfocused wheel-interactive controls from stealing scroll gestures inside unified scroll."""
+        if self._body_scroll is None or self._body_scroll.widget() is None:
+            return
+        self._wheel_guard = _WheelScrollGuard(self)
+        wheel_types = (QComboBox, QSpinBox, QDoubleSpinBox, QSlider)
+        for child in self._body_scroll.widget().findChildren(QWidget):
+            if isinstance(child, wheel_types):
+                child.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+                child.installEventFilter(self._wheel_guard)
+
     def _connect_live_change_signals(self) -> None:
         """Connect all compression-settings controls to emit `settings_changed` live."""
         # Skip Output & Tools tab (index 4) and top-level controls that already emit explicitly
-        output_tab = self.tabs.widget(4)
+        output_tab = self.tabs.widget(4) if self._include_output_tools else None
         skip_widgets: set[QWidget] = {
             self.combo_preset,
             self.combo_engine,
@@ -1010,6 +1203,85 @@ class SettingsPanel(QWidget):
                 child.valueChanged.connect(self._emit_settings_changed)
             elif isinstance(child, QCheckBox):
                 child.toggled.connect(self._emit_settings_changed)
+
+    # ------------------------------------------------------------------
+    # Scope Management API (Global Defaults vs. Per-File Override)
+    # ------------------------------------------------------------------
+
+    def edit_scope(self) -> str:
+        """Return active editing scope: 'global' or 'file'."""
+        return self._edit_scope
+
+    def _on_scope_button_clicked(self, scope: str) -> None:
+        if self._loading:
+            return
+        normalized = "file" if scope == "file" else "global"
+        self.scope_requested.emit(normalized)
+
+    def set_scope_ui(
+        self,
+        scope: str,
+        *,
+        file_tab_text: str = "Selected File",
+        banner_title: str = "",
+        banner_subtitle: str = "",
+        file_enabled: bool = True,
+        has_override: bool = False,
+        can_reset: bool = True,
+        can_copy_global: bool = True,
+    ) -> None:
+        """Update the scope toggle bar and amber override banner without emitting `scope_requested`."""
+        normalized = "file" if scope == "file" else "global"
+        self._edit_scope = normalized
+        self.btn_scope_global.blockSignals(True)
+        self.btn_scope_file.blockSignals(True)
+        try:
+            self.btn_scope_file.setText(file_tab_text)
+            self.btn_scope_file.setEnabled(file_enabled)
+            self.btn_scope_global.setChecked(normalized == "global")
+            self.btn_scope_file.setChecked(normalized == "file")
+        finally:
+            self.btn_scope_global.blockSignals(False)
+            self.btn_scope_file.blockSignals(False)
+
+        in_file = normalized == "file"
+        self.override_banner.setVisible(self._show_scope_bar and in_file)
+        self.override_accent_line.setVisible(self._show_scope_bar and in_file)
+        if in_file:
+            self.lbl_override_title.setText(banner_title or "Editing File Override")
+            self.lbl_override_subtitle.setText(
+                banner_subtitle or "Global Defaults are preserved — changes apply only to this file."
+            )
+            self.btn_scope_reset.setEnabled(has_override and can_reset)
+            self.btn_scope_copy_global.setEnabled(can_copy_global)
+
+        if self._include_output_tools and self.tabs.count() > 4:
+            self.tabs.setTabText(4, "Output && Tools (Batch)" if in_file else "Output && Tools")
+
+    def sync_presets_from_store(self) -> None:
+        """Refresh preset dropdown choices from `PresetStore` without overwriting current widget values."""
+        cur_id = self.combo_preset.currentData()
+        self._presets = self.preset_store.list_presets()
+        self.combo_preset.blockSignals(True)
+        try:
+            self.combo_preset.clear()
+            sel_idx = 0
+            for idx, p in enumerate(self._presets):
+                label = p.name if p.builtin else f"{p.name} (Custom)"
+                self.combo_preset.addItem(label, p.id)
+                self.combo_preset.setItemData(idx, build_preset_tooltip(p), Qt.ItemDataRole.ToolTipRole)
+                if cur_id and p.id == cur_id:
+                    sel_idx = idx
+            if self.combo_preset.count() > 0:
+                self.combo_preset.setCurrentIndex(sel_idx)
+                preset = self._presets[sel_idx]
+                self.lbl_preset_desc.setText(preset.description)
+                set_tooltip(self.lbl_preset_desc, build_preset_tooltip(preset))
+                self.btn_update_preset.setEnabled(not preset.builtin)
+                self.btn_del_preset.setEnabled(not preset.builtin)
+            _make_combo_compact(self.combo_preset)
+        finally:
+            self.combo_preset.blockSignals(False)
 
     def _on_mode_toggled(self) -> None:
         self.target_box.setVisible(self.rb_target_mode.isChecked())
@@ -1093,10 +1365,14 @@ class SettingsPanel(QWidget):
             for widget, base_tip in self._acrobat_base_tooltips.items():
                 set_tooltip(widget, base_tip)
 
-        is_custom_dir = self.combo_out_mode.currentData() == OutputMode.CUSTOM_DIR
-        self.edit_out_dir.setEnabled(is_custom_dir)
-        self.btn_browse_out.setEnabled(is_custom_dir)
-        self.chk_mirror_dirs.setEnabled(is_custom_dir)
+        if self._include_output_tools:
+            is_custom_dir = self.combo_out_mode.currentData() == OutputMode.CUSTOM_DIR
+            self.edit_out_dir.setEnabled(is_custom_dir)
+            self.btn_browse_out.setEnabled(is_custom_dir)
+            self.chk_mirror_dirs.setEnabled(is_custom_dir)
+
+        if isinstance(self.tabs, _AutoHeightTabWidget):
+            self.tabs._sync_page_policies()
 
     def _set_combo_by_data(self, combo: QComboBox, value: object) -> None:
         for i in range(combo.count()):
@@ -1298,7 +1574,8 @@ class SettingsPanel(QWidget):
         return self.chk_recursive.isChecked()
 
     def show_tools_tab(self) -> None:
-        self.tabs.setCurrentIndex(4)
+        if self._include_output_tools and self.tabs.count() > 4:
+            self.tabs.setCurrentIndex(4)
 
     # ------------------------------------------------------------------
     # Presets CRUD & JSON Import/Export
