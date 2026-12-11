@@ -35,3 +35,6 @@ env/
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# Local custom files
+custom stuff/

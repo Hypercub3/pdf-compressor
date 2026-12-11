@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import re
 import uuid
 from pathlib import Path
 
@@ -257,6 +258,13 @@ def format_preset_dropdown_label(
     return base
 
 
+def _preset_export_filename(name: str, *, fallback: str = "Preset") -> str:
+    """Build a Windows-safe `<Preset Name>.json` default filename from a preset's printed name."""
+    cleaned = re.sub(r'[<>:"/\\|?*]+', "_", name).strip().rstrip(".")
+    stem = cleaned or re.sub(r'[<>:"/\\|?*]+', "_", fallback).strip().rstrip(".") or "Preset"
+    return f"{stem}.json"
+
+
 class PresetManagerDialog(QDialog):
     """Modal dialog to reorder, hide/show, customize, edit, and bulk import/export compression presets."""
 
@@ -278,8 +286,8 @@ class PresetManagerDialog(QDialog):
 
         self.setWindowTitle("Manage Compression Presets")
         self.setSizeGripEnabled(True)
-        self.setMinimumSize(580, 420)
-        self.resize(680, 480)
+        self.setMinimumSize(660, 420)
+        self.resize(720, 480)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 12, 12, 12)
@@ -327,6 +335,12 @@ class PresetManagerDialog(QDialog):
         set_tooltip(self.btn_import, SETTINGS_TOOLTIPS["mgr_import"])
         self.btn_import.clicked.connect(self._import_presets_dialog)
 
+        self.btn_export = QPushButton("Export…")
+        self.btn_export.setObjectName("ActionBtn")
+        self.btn_export.setFixedHeight(26)
+        set_tooltip(self.btn_export, SETTINGS_TOOLTIPS["mgr_export"])
+        self.btn_export.clicked.connect(self._export_selected_dialog)
+
         self.btn_export_pack = QPushButton("Export Pack…")
         self.btn_export_pack.setObjectName("ActionBtn")
         self.btn_export_pack.setFixedHeight(26)
@@ -340,6 +354,7 @@ class PresetManagerDialog(QDialog):
         toolbar.addWidget(self.btn_reset_order)
         toolbar.addStretch()
         toolbar.addWidget(self.btn_import)
+        toolbar.addWidget(self.btn_export)
         toolbar.addWidget(self.btn_export_pack)
         root.addLayout(toolbar)
 
@@ -572,6 +587,7 @@ class PresetManagerDialog(QDialog):
         self.btn_move_down.setEnabled(0 <= row < count - 1)
 
         preset = self.selected_preset()
+        self.btn_export.setEnabled(preset is not None)
         if preset is None:
             self.detail_box.setEnabled(False)
             return
@@ -758,6 +774,30 @@ class PresetManagerDialog(QDialog):
             self._notify_changed(last_id)
         except Exception as exc:
             QMessageBox.warning(self, "Import Failed", f"Could not load preset JSON:\n{exc}")
+
+    def _export_selected_dialog(self) -> None:
+        preset = self.selected_preset()
+        if preset is None:
+            return
+        export_obj = Preset(
+            id=preset.id,
+            name=preset.name,
+            description=preset.description,
+            builtin=False,
+            settings=preset.settings.clone(),
+        )
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Preset JSON",
+            _preset_export_filename(preset.name, fallback=preset.id),
+            "JSON Files (*.json)",
+        )
+        if not path:
+            return
+        try:
+            self.preset_store.export_preset(export_obj, Path(path))
+        except Exception as exc:
+            QMessageBox.warning(self, "Export Failed", str(exc))
 
     def _export_pack_dialog(self) -> None:
         path, _ = QFileDialog.getSaveFileName(
@@ -2577,13 +2617,16 @@ class SettingsPanel(QWidget):
         cur = self.current_preset()
         preset = Preset(
             id=cur.id if cur else f"custom-{uuid.uuid4().hex[:8]}",
-            name=cur.name if cur else "Exported Preset",
+            name=cur.name if cur else "Custom Settings",
             description=cur.description if cur else "",
             builtin=False,
             settings=self.collect_settings(),
         )
         path, _ = QFileDialog.getSaveFileName(
-            self, "Export Preset JSON", f"{preset.id}.json", "JSON Files (*.json)"
+            self,
+            "Export Preset JSON",
+            _preset_export_filename(preset.name, fallback=preset.id),
+            "JSON Files (*.json)",
         )
         if path:
             try:

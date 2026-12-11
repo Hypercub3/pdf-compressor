@@ -24,7 +24,7 @@ PDF Compressor/
     │   ├── app_icon.ico
     │   └── app_icon.png
     ├── core/
-    │   ├── models.py               # Enums, settings dataclasses, 6 built-in presets, JSON PresetStore
+    │   ├── models.py               # Enums, settings dataclasses, 6 built-in presets, JSON PresetStore (visibility, ordering, packs, launch state)
     │   ├── tools.py                # Ghostscript/jbig2enc discovery, CancellationToken, atomic_replace, path utils
     │   ├── worker.py               # `compress_pdf()` unified entry point & `BatchRunner` parallel thread pool
     │   ├── analyzer.py             # Object-graph `SizeBreakdown` & intelligent `classify_document()`
@@ -40,8 +40,8 @@ PDF Compressor/
     └── ui/
         ├── main_window.py          # Main PySide6 window, toolbar, Global/File scope controller, override strip, modeless Inspector sync
         ├── queue_widget.py         # Drag-and-drop batch queue with resizable columns, inline Override dropdowns, multi-select menu & progress
-        ├── settings_panel.py       # Reusable settings panel (Global/File scope bar, Override banner, Preset/Engine/Target card, sliders, unified-scroll & 4–5 tabs)
-        ├── inspector_dialog.py     # Modeless live Inspector (PDF switcher, tab-corner Estimator, full SettingsPanel Live drawer, Diff Heatmap/SSIM, OCR overlay, Size Breakdown)
+        ├── settings_panel.py       # Reusable settings panel (Global/File scope bar, minimalist Preset bar + ⋯ menu, PresetManagerDialog, Engine/Target card, sliders, unified-scroll & 4–5 tabs)
+        ├── inspector_dialog.py     # Modeless live Inspector (minimize/maximize window, PDF switcher, tab-corner Estimator, full SettingsPanel Live drawer, Diff Heatmap/SSIM, OCR overlay, 3-bar Size Breakdown)
         ├── theme.py                # Fusion Dark & Light QSS stylesheets and category chart color tokens
         └── tooltips.py             # Rich HTML hover tooltip builders for all controls, cells, and chart segments
 ```

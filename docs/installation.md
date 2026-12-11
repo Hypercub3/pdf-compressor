@@ -93,7 +93,7 @@ PDF Compressor works completely out of the box without any external binaries, an
 
 Application preferences and user presets are stored as human-readable JSON via `PresetStore` (`core/models.py`):
 
-- `preferences.json` — Theme (`dark_theme`), worker count (`workers`), and configured `ghostscript_path` / `jbig2enc_path`.
+- `preferences.json` — Theme (`dark_theme`), worker count (`workers`), configured `ghostscript_path` / `jbig2enc_path`, preset visibility & ordering (`hidden_builtin_presets`, `preset_order`), startup default (`startup_preset_id`), and last-session launch restoration (`remember_last_settings`, `last_selected_preset_id`, `last_global_settings`).
 - `custom_presets.json` — Array of user-saved/imported custom `Preset` objects.
 
 ### Config Directory Resolution (`resolve_default_config_dir`)

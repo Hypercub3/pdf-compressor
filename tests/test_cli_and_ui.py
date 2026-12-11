@@ -1337,10 +1337,41 @@ def test_pyside6_minimalist_preset_bar_manager_dialog_and_startup_persistence(tm
             break
     app.processEvents()
 
-    # Rename custom preset inline and move it to row 0 (above all built-ins)
+    # Rename custom preset inline, verify BOTH export actions pre-fill the printed preset name, and move to row 0
     mgr.edit_custom_name.setText("My Studio Profile")
     mgr.edit_custom_desc.setPlainText("Custom high-efficiency studio profile.")
     mgr.btn_apply_meta.click()
+    assert mgr.btn_export.isEnabled() is True
+    single_export_path = tmp_path / "single_exported_from_mgr.json"
+    menu_export_path = tmp_path / "single_exported_from_menu.json"
+    suggested_names: list[str] = []
+    from PySide6.QtWidgets import QFileDialog
+
+    orig_save = QFileDialog.getSaveFileName
+    try:
+        def _fake_save_mgr(_parent, _title, default_path, _flt):
+            suggested_names.append(default_path)
+            return str(single_export_path), "JSON Files (*.json)"
+
+        QFileDialog.getSaveFileName = staticmethod(_fake_save_mgr)  # type: ignore[assignment]
+        mgr.btn_export.click()
+
+        def _fake_save_menu(_parent, _title, default_path, _flt):
+            suggested_names.append(default_path)
+            return str(menu_export_path), "JSON Files (*.json)"
+
+        QFileDialog.getSaveFileName = staticmethod(_fake_save_menu)  # type: ignore[assignment]
+        sp._export_preset()
+    finally:
+        QFileDialog.getSaveFileName = orig_save  # type: ignore[assignment]
+    assert suggested_names == ["My Studio Profile.json", "My Studio Profile.json"]
+    assert single_export_path.is_file() and menu_export_path.is_file()
+    exported_single = json.loads(single_export_path.read_text(encoding="utf-8"))
+    exported_menu = json.loads(menu_export_path.read_text(encoding="utf-8"))
+    assert exported_single["name"] == "My Studio Profile"
+    assert exported_menu["name"] == "My Studio Profile"
+    assert "presets" not in exported_single  # single preset JSON, not a pack
+
     while mgr.list_widget.currentRow() > 0:
         mgr.btn_move_up.click()
     app.processEvents()

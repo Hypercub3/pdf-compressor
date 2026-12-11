@@ -44,7 +44,7 @@ The **Preset & Compression Mode** card uses a minimalist single-row bar (`[ Pres
   - **Unified Reordering**: Drag rows or click **↑ Up / ↓ Down** to arrange presets in any order across both the Settings Panel and Queue **Override** dropdowns (including placing custom presets above built-ins).
   - **Hide Built-in Presets**: Uncheck individual built-in presets or click **Hide All Built-ins** for a 100% user-defined workflow (automatically dropping the `(Custom)` dropdown suffix when all built-ins are hidden, and running cleanly in manual **`Custom Settings`** mode when zero presets are visible). Hidden built-ins remain usable via CLI `--preset`.
   - **Customize (Clone & Hide)**: Clones a read-only built-in preset into an editable custom preset in the exact same slot and hides the original built-in.
-  - **Inline Custom Editor & Portable Packs**: Edit custom preset names and descriptions directly, or click **Export Pack…** / **Import…** to share multi-preset JSON bundles.
+  - **Inline Custom Editor, Individual Export & Portable Packs**: Edit custom preset names and descriptions directly, click **Export…** (or **`⋯` → Export Current Preset…**) to export a single preset pre-filled with its printed name (`<Preset Name>.json`, or `Custom Settings.json` in manual mode), or click **Export Pack…** / **Import…** to share multi-preset JSON bundles.
   - **Startup Behavior**: **Remember last active preset & manual tweaks on launch** (enabled by default) restores your exact last compression configuration across restarts; uncheck it to always boot cleanly into your pinned **★ Startup Default** preset.
 
 ### Compression Engine
@@ -188,7 +188,7 @@ Different PDFs in the same batch queue can use completely different presets or f
 
 ## 5. Before / After Inspector (Modeless & Live-Synced)
 
-Open the Inspector by double-clicking any queued or completed PDF (or clicking **Inspect** / **Inspect / Compare**). The Inspector opens as a **modeless window** that stays open while you use the main window, switch PDFs, or tweak settings.
+Open the Inspector by double-clicking any queued or completed PDF (or clicking **Inspect** / **Inspect / Compare**). The Inspector opens as a **modeless window** with full minimize and maximize controls that stays open while you use the main window, switch PDFs, or tweak settings.
 
 ### Top PDF Switcher & Full Live Settings Drawer
 
@@ -232,6 +232,6 @@ In the **top-right corner of the Inspector tab bar**, choose an **Estimate Accur
 ### Tab 2: Size Breakdown & Direct Compression
 
 - **Optimization Hint Banner**: Displays actionable recommendations generated from the document's byte composition and page types (e.g., high `/PieceInfo`, large `/StructTreeRoot`, scanned text vs. vector content).
-- **Stacked Horizontal Bar Chart**: Color-coded comparison of **Before** vs. **After** (or **Est. After**) across 8 non-overlapping categories (`Images`, `Fonts`, `Page Content Streams`, `Metadata/XMP`, `Private App Data (/PieceInfo)`, `Embedded Files`, `Annotations/Forms`, `Structure/Other`). Hover any bar segment or legend swatch for detailed statistics.
+- **Stacked Horizontal Bar Chart (2-Bar / 3-Bar)**: Color-coded comparison across 8 non-overlapping categories (`Images`, `Fonts`, `Page Content Streams`, `Metadata/XMP`, `Private App Data (/PieceInfo)`, `Embedded Files`, `Annotations/Forms`, `Structure/Other`). Displays **Original** and **Compressed** (or **Estimated Output** before compressing), and automatically expands to a dedicated **3-bar** view (**Original**, **Compressed**, and **Estimated Output**) whenever both an actual compressed file and a live estimate are present—with `Vs. Compressed` comparison tooltips and stale-estimate indicators when settings change. Hover any bar segment or legend swatch for detailed statistics.
 - **Breakdown Table**: Exact byte totals, percentage share, after bytes, and delta for every category plus **Total File Size** (all columns are interactively resizable).
 - **Compress This PDF** (footer button): Compresses the currently inspected PDF using its active settings and per-page overrides, updates the queue row, and reloads the real compressed output into both *Visual Compare* and *Size Breakdown*.

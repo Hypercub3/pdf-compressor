@@ -492,6 +492,10 @@ SETTINGS_TOOLTIPS: dict[str, str] = {
         "Import Preset or Pack JSON",
         "Import a single preset .json file or a multi-preset pack .json bundle.",
     ),
+    "mgr_export": format_tooltip(
+        "Export Selected Preset JSON",
+        "Export only the currently selected preset in the list to a standalone .json file for backup, sharing, or CLI --preset use.",
+    ),
     "mgr_export_pack": format_tooltip(
         "Export Custom Preset Pack",
         "Export all custom presets (along with your current sort order and hidden built-in visibility) into a single portable .json pack.",
