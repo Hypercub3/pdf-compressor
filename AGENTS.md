@@ -9,19 +9,23 @@ This file defines repository guardrails and the **`sync`** command workflow for 
 <!-- Change ONLY the single values below. -->
 ```yaml
 PORTABLE_ZIP_LOCAL_CONFIG: exclude
-PORTABLE_ZIP_CONFIG_SOURCE: dist
+PORTABLE_ZIP_CONFIG_SOURCE: dist\PDFCompressor
+# Reference paths for PORTABLE_ZIP_CONFIG_SOURCE:
+#   dist\PDFCompressor (default)
+#   %APPDATA%\PDFCompressor
+#   custom stuff
 ```
 
 - **`PORTABLE_ZIP_LOCAL_CONFIG`** (`exclude` | `include`, default `exclude`):
   - **`exclude`**: Do **not** include `preferences.json` or `custom_presets.json` in `PDFCompressor-vX.Y.Z-win64-portable.zip`.
-  - **`include`**: Copy `preferences.json` and `custom_presets.json` (whichever exist) from the folder resolved by **`PORTABLE_ZIP_CONFIG_SOURCE`** into the portable ZIP's `PDFCompressor/` folder, **stripping machine-specific tool paths** (`"ghostscript_path": ""` and `"jbig2enc_path": ""`) in the zipped copy of `preferences.json` while keeping `custom_presets.json`, all other preference keys, and the original source files untouched.
+  - **`include`**: Copy `preferences.json` and `custom_presets.json` (whichever exist) from **`PORTABLE_ZIP_CONFIG_SOURCE`** into the portable ZIP's `PDFCompressor/` folder, **stripping machine-specific tool paths** (`"ghostscript_path": ""` and `"jbig2enc_path": ""`) in the zipped copy of `preferences.json` while keeping `custom_presets.json`, all other preference keys, and the original source files untouched.
 - **`PORTABLE_ZIP_CONFIG_SOURCE`** *(used only when `PORTABLE_ZIP_LOCAL_CONFIG: include`)*:
-  - Accepts either a **shorthand keyword** from the table below **or any direct path** (repo-relative, absolute, or using Windows environment variables such as `%APPDATA%`).
-  - **Shorthand keywords** *(optional — delete or edit any entry freely, or put a direct path in `PORTABLE_ZIP_CONFIG_SOURCE` above)*:
-    - `dist` → `dist\PDFCompressor` *(default)*
-    - `appdata` → `%APPDATA%\PDFCompressor`
-    - `custom` → `custom stuff`
-  - **Safety check**: If `PORTABLE_ZIP_LOCAL_CONFIG` is `include` and the resolved source directory does not exist (or contains neither `preferences.json` nor `custom_presets.json`), stop and alert the user instead of silently shipping a ZIP without config files.
+  - Set this directly to the source directory path (repo-relative, absolute, or using Windows environment variables such as `%APPDATA%`).
+  - Common paths you can use directly:
+    - `dist\PDFCompressor` *(default)*
+    - `%APPDATA%\PDFCompressor`
+    - `custom stuff`
+  - **Safety check**: If `PORTABLE_ZIP_LOCAL_CONFIG` is `include` and the configured source directory does not exist (or contains neither `preferences.json` nor `custom_presets.json`), stop and alert the user instead of silently shipping a ZIP without config files.
 - Regardless of these toggles, **never commit** `preferences.json` or `custom_presets.json` to Git.
 
 ---
@@ -96,7 +100,7 @@ Skip this step entirely for non-release (docs/tests-only) syncs.
    - Build `releases/vX.Y.Z/PDFCompressor-vX.Y.Z-win64-portable.zip` containing the `PDFCompressor/` directory from `dist\PDFCompressor\` plus `README.md` at the archive root (or inside `PDFCompressor/`, matching prior releases):
      - Apply the **`PORTABLE_ZIP_LOCAL_CONFIG`** and **`PORTABLE_ZIP_CONFIG_SOURCE`** settings at the top of this file:
        - If `exclude`: omit `preferences.json` and `custom_presets.json` from the ZIP.
-       - If `include`: resolve `PORTABLE_ZIP_CONFIG_SOURCE` (expanding any shorthand keyword or Windows environment variable), verify the folder exists and contains at least one of `preferences.json` / `custom_presets.json`, and copy them into the ZIP's `PDFCompressor/` folder—rewriting only the zipped copy of `preferences.json` so `"ghostscript_path": ""` and `"jbig2enc_path": ""` (keeping `custom_presets.json`, all other preference keys, and the original source files intact).
+       - If `include`: resolve `PORTABLE_ZIP_CONFIG_SOURCE` (expanding any Windows environment variables), verify the folder exists and contains at least one of `preferences.json` / `custom_presets.json`, and copy them into the ZIP's `PDFCompressor/` folder—rewriting only the zipped copy of `preferences.json` so `"ghostscript_path": ""` and `"jbig2enc_path": ""` (keeping `custom_presets.json`, all other preference keys, and the original source files intact).
    - Generate `releases/vX.Y.Z/SHA256SUMS.txt` using SHA-256 (`lowercase_hex  filename`) for both `PDFCompressor-vX.Y.Z-win64-portable.zip` and `PDFCompressor-vX.Y.Z-win64.exe`.
    - Create/update `releases/vX.Y.Z/RELEASE_NOTES.md` with:
      - Download table with exact file sizes in MB.
