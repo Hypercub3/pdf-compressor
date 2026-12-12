@@ -129,7 +129,7 @@ Controls the **Acrobat-Style Maximum Compression** 1-bit monochrome scan pipelin
 - **PDF Format & Fonts**:
   - **Target PDF Version**: `1.5` (default; enables compressed object streams), `1.4`, `1.3`, `1.2`, or `1.7`. Setting `< 1.4` automatically disables JBIG2 in favor of CCITT Group 4; setting `< 1.5` disables object streams.
   - *Subset embedded fonts (PyMuPDF & Ghostscript)*
-  - *Zero-byte invisible OCR fonts (`3 Tr`)*
+  - *Zero-byte invisible OCR fonts (`3 Tr`)* *(optional; off by default in all built-in presets)*
 - **Streams & Object Optimization**:
   - *Compress & recompress Flate content streams*
   - *Compact vector path coordinate precision (`0.01 pt`)*
@@ -182,7 +182,7 @@ Different PDFs in the same batch queue can use completely different presets or f
   - Clicking **Global Defaults** (or **Back to Global** below the queue) returns the panel to Global Defaults **without deleting** any per-file overrides.
   - Click **Copy to Global** inside the Override Context Banner to promote the currently displayed file override settings to become your new Global Defaults.
   - Click **Reset to Global** (in the banner or below the queue) or **Clear Page Overrides** to clear file/page overrides on the selected row(s).
-- **Bulk Right-Click Menu**: Multi-select rows (`Ctrl` / `Shift`) and right-click to assign a preset, *Edit Custom Settings in Panel*, reset to Global, clear page overrides, or **Clear Selected File(s)** (also bound to the `Delete` key while focus is in the queue).
+- **Right-Click Context Menu**: Right-click a single row or multi-selected rows (`Ctrl` / `Shift`) to **Inspect / Compare…**, **Open File**, **Open Compressed File**, **Open Folder**, assign a preset override, **Edit Custom Settings in Panel**, **Reset Selected File Override(s) to Global**, **Clear Per-Page Overrides**, or **Clear Selected File(s)** (also bound to the `Delete` key while focus is in the queue). Non-applicable actions (such as *Open Compressed File* before compression, single-file actions during multi-select, or edits on actively compressing jobs) remain visible in a dimmed disabled state with explanatory hover tooltips.
 
 ---
 
