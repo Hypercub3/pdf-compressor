@@ -1469,11 +1469,22 @@ def test_pyside6_minimalist_preset_bar_manager_dialog_and_startup_persistence(tm
         mgr.btn_move_up.click()
     app.processEvents()
     assert sp.presets()[0].name == "My Studio Profile"
+    # While built-ins are visible, custom presets use "[Custom]" (not "(Custom)") in SettingsPanel & Queue Override combo
+    assert "[Custom]" in sp.combo_preset.itemText(0)
+    assert "(Custom)" not in sp.combo_preset.itemText(0)
+    q_wrap_before = win.queue_widget.table.cellWidget(0, win.queue_widget.COL_OVERRIDE)
+    q_combo_before = q_wrap_before.findChild(QComboBox)
+    assert q_combo_before is not None
+    assert any(
+        q_combo_before.itemText(i) == "My Studio Profile [Custom]"
+        for i in range(q_combo_before.count())
+    )
 
-    # Hide all built-ins -> custom preset omits "(Custom)" suffix in SettingsPanel & Queue Override combo
+    # Hide all built-ins -> custom preset omits "[Custom]" suffix in SettingsPanel & Queue Override combo
     mgr.btn_toggle_builtins.click()
     app.processEvents()
     assert all(not p.builtin for p in sp.presets())
+    assert "[Custom]" not in sp.combo_preset.itemText(0)
     assert "(Custom)" not in sp.combo_preset.itemText(0)
 
     q_wrap = win.queue_widget.table.cellWidget(0, win.queue_widget.COL_OVERRIDE)
@@ -1513,6 +1524,39 @@ def test_pyside6_minimalist_preset_bar_manager_dialog_and_startup_persistence(tm
     assert cur_custom.id not in store.hidden_custom_ids()
     assert mgr.btn_toggle_custom_vis.text() == "Hide Preset"
     assert any(p.id == cur_custom.id for p in sp.presets())
+    # Startup default ★ appears at the end (after [Custom]), and dirty • goes after ★ at the very end
+    assert mgr.list_widget.currentItem().text() == "My Studio Profile  [Custom] ★"
+    assert sp.combo_preset.itemText(0) == "My Studio Profile ★"
+
+    from pdf_compressor.core.models import get_builtin_preset
+    from pdf_compressor.ui.settings_panel import format_preset_dropdown_label
+
+    eb_preset = get_builtin_preset("ebook")
+    active_custom = sp.current_preset()
+    assert active_custom is not None
+    assert format_preset_dropdown_label(
+        eb_preset, any_builtins_visible=True, startup_default_id="ebook", dirty=False
+    ) == "Ebook / Balanced ★"
+    assert format_preset_dropdown_label(
+        eb_preset, any_builtins_visible=True, startup_default_id="ebook", dirty=True
+    ) == "Ebook / Balanced ★  •"
+    assert format_preset_dropdown_label(
+        active_custom, any_builtins_visible=True, startup_default_id=active_custom.id, dirty=False
+    ) == "My Studio Profile [Custom] ★"
+    assert format_preset_dropdown_label(
+        active_custom, any_builtins_visible=True, startup_default_id=active_custom.id, dirty=True
+    ) == "My Studio Profile [Custom] ★  •"
+    assert format_preset_dropdown_label(
+        active_custom, any_builtins_visible=False, startup_default_id=active_custom.id, dirty=True
+    ) == "My Studio Profile ★  •"
+
+    orig_studio_q = sp.slider_quality.value()
+    sp.slider_quality.setValue(33 if orig_studio_q != 33 else 44)
+    app.processEvents()
+    assert sp.combo_preset.currentText() == "My Studio Profile ★  •"
+    sp.btn_revert_preset.click()
+    app.processEvents()
+    assert sp.combo_preset.currentText() == "My Studio Profile ★"
 
     # Unchecking and re-checking the custom preset checkbox in the manager list hides & restores it
     mgr.list_widget.currentItem().setCheckState(Qt.CheckState.Unchecked)
@@ -1578,6 +1622,160 @@ def test_pyside6_minimalist_preset_bar_manager_dialog_and_startup_persistence(tm
     assert win3.settings_panel.spin_color_dpi.value() == 100
     win3.close()
     app.processEvents()
+
+
+def test_clone_and_duplicate_consistency_across_menus(tmp_path: Path) -> None:
+    """Both ⋯ quick menu and Manage Compression Presets clone saved/default settings without wiping active overrides."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+
+    from pdf_compressor.core.models import PresetStore, get_builtin_preset
+    from pdf_compressor.ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    assert isinstance(app, QApplication)
+
+    store = PresetStore(config_dir=tmp_path / "consistency_cfg")
+    win = MainWindow(preset_store=store)
+    sp = win.settings_panel
+    app.processEvents()
+
+    def _select_mgr_row(mgr, preset_id: str) -> None:
+        for i in range(mgr.list_widget.count()):
+            if mgr.list_widget.item(i).data(Qt.ItemDataRole.UserRole) == preset_id:
+                mgr.list_widget.setCurrentRow(i)
+                app.processEvents()
+                return
+        raise AssertionError(f"Preset {preset_id!r} not found in PresetManagerDialog")
+
+    # 1. Customize (Clone & Hide) via ⋯ menu while active built-in ("ebook", Q=75) is dirty (Q=41)
+    ebook_default_q = get_builtin_preset("ebook").settings.images.quality
+    assert ebook_default_q == 75
+    sp.select_preset_by_id("ebook")
+    sp.slider_quality.setValue(41)
+    app.processEvents()
+    assert sp.is_preset_dirty() is True
+
+    menu_ebook = sp._build_preset_quick_menu()
+    acts_ebook = {a.text(): a for a in menu_ebook.actions() if not a.isSeparator()}
+    acts_ebook["Customize (Clone && Hide Built-in)"].trigger()
+    app.processEvents()
+
+    ebook_clone = sp.current_preset()
+    assert ebook_clone is not None and not ebook_clone.builtin
+    assert "ebook" in store.hidden_builtin_ids()
+    assert ebook_clone.settings.images.quality == ebook_default_q  # built-in default, NOT 41
+    assert sp.slider_quality.value() == 41  # unsaved tab edit preserved
+    assert sp.is_preset_dirty() is True
+    assert win._global_settings.preset_id == ebook_clone.id
+    assert win._global_settings.images.quality == 41
+    menu_after_clone = sp._build_preset_quick_menu()
+    acts_after_clone = {a.text(): a for a in menu_after_clone.actions() if not a.isSeparator()}
+    assert acts_after_clone[f'Update "{ebook_clone.name}"'].isEnabled() is True
+
+    # 2. Customize (Clone & Hide) via Manage Compression Presets while active built-in ("web", Q=65) is dirty (Q=38)
+    web_default_q = get_builtin_preset("web").settings.images.quality
+    assert web_default_q == 65
+    sp.select_preset_by_id("web")
+    sp.slider_quality.setValue(38)
+    app.processEvents()
+    assert sp.is_preset_dirty() is True
+
+    mgr = sp._create_preset_manager_dialog()
+    mgr.show()
+    app.processEvents()
+    assert mgr.selected_preset() is not None and mgr.selected_preset().id == "web"
+    mgr.btn_customize_builtin.click()
+    app.processEvents()
+
+    web_clone = sp.current_preset()
+    assert web_clone is not None and not web_clone.builtin
+    assert "web" in store.hidden_builtin_ids()
+    assert web_clone.settings.images.quality == web_default_q  # built-in default, NOT 38
+    assert sp.slider_quality.value() == 38  # unsaved tab edit preserved
+    assert sp.is_preset_dirty() is True
+    assert win._global_settings.preset_id == web_clone.id
+    assert win._global_settings.images.quality == 38
+
+    # Renaming the newly customized active preset inline in Manager must also preserve unsaved tab edits
+    mgr.edit_custom_name.setText("My Web Clone")
+    mgr.btn_apply_meta.click()
+    app.processEvents()
+    assert sp.current_preset() is not None and sp.current_preset().name == "My Web Clone"
+    assert sp.slider_quality.value() == 38
+    assert sp.is_preset_dirty() is True
+
+    # 3. Customize (Clone & Hide) a NON-active built-in ("print", Q=90) in Manager leaves active preset & overrides intact
+    print_default_q = get_builtin_preset("print").settings.images.quality
+    assert print_default_q == 90
+    _select_mgr_row(mgr, "print")
+    mgr.btn_customize_builtin.click()
+    app.processEvents()
+
+    print_clone = mgr.selected_preset()
+    assert print_clone is not None and not print_clone.builtin
+    assert "print" in store.hidden_builtin_ids()
+    assert print_clone.settings.images.quality == print_default_q
+    # Active panel preset stays on "My Web Clone" with Q=38 untouched
+    assert sp.current_preset() is not None and sp.current_preset().id == web_clone.id
+    assert sp.slider_quality.value() == 38
+    assert sp.is_preset_dirty() is True
+
+    # 4. Duplicate via ⋯ menu on dirty active preset ("My Web Clone", saved Q=65, current tab Q=38)
+    menu_dup = sp._build_preset_quick_menu()
+    acts_dup = {a.text(): a for a in menu_dup.actions() if not a.isSeparator()}
+    acts_dup["Duplicate Preset"].trigger()
+    app.processEvents()
+
+    web_dup_menu = sp.current_preset()
+    assert web_dup_menu is not None and not web_dup_menu.builtin
+    assert web_dup_menu.id != web_clone.id
+    assert web_dup_menu.name == "My Web Clone Copy"
+    assert web_dup_menu.settings.images.quality == web_default_q  # saved preset value, NOT 38
+    assert sp.slider_quality.value() == 38  # unsaved tab edit preserved
+    assert sp.is_preset_dirty() is True
+    assert win._global_settings.preset_id == web_dup_menu.id
+
+    # 5. Duplicate via Manage Compression Presets on dirty active preset (saved Q=65, current tab Q=42)
+    sp.slider_quality.setValue(42)
+    app.processEvents()
+    mgr.refresh_list(select_id=web_dup_menu.id)
+    app.processEvents()
+    mgr.btn_dup_custom.click()
+    app.processEvents()
+
+    web_dup_mgr = sp.current_preset()
+    assert web_dup_mgr is not None and not web_dup_mgr.builtin
+    assert web_dup_mgr.id != web_dup_menu.id
+    assert web_dup_mgr.settings.images.quality == web_default_q  # saved preset value, NOT 42
+    assert sp.slider_quality.value() == 42  # unsaved tab edit preserved
+    assert sp.is_preset_dirty() is True
+    assert win._global_settings.preset_id == web_dup_mgr.id
+
+    # 6. Duplicate a NON-active preset ("lossless") in Manager leaves active preset & Q=42 overrides untouched
+    _select_mgr_row(mgr, "lossless")
+    mgr.btn_dup_builtin.click()
+    app.processEvents()
+
+    lossless_dup = mgr.selected_preset()
+    assert lossless_dup is not None and not lossless_dup.builtin
+    assert lossless_dup.name == "Lossless Optimize Copy"
+    assert lossless_dup.settings.images.enable_downsample is False
+    assert sp.current_preset() is not None and sp.current_preset().id == web_dup_mgr.id
+    assert sp.slider_quality.value() == 42
+    assert sp.is_preset_dirty() is True
+
+    # Reverting snaps cleanly back to the duplicated preset's saved default (Q=65)
+    sp.btn_revert_preset.click()
+    app.processEvents()
+    assert sp.slider_quality.value() == web_default_q
+    assert sp.is_preset_dirty() is False
+
+    mgr.close()
+    win.close()
+    app.processEvents()
+
 
 
 

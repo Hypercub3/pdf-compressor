@@ -1234,6 +1234,32 @@ class PresetStore:
             self.set_startup_preset_id(new_id)
         return clone
 
+    def duplicate_preset(
+        self,
+        preset_id: str,
+        *,
+        name: str | None = None,
+    ) -> Preset:
+        """Clone any saved preset (built-in or custom) into a new custom preset directly below it."""
+        source = next(
+            (p for p in self.list_presets(include_hidden=True) if p.id == preset_id),
+            None,
+        )
+        if source is None:
+            raise KeyError(f"Unknown preset id: {preset_id}")
+        new_id = f"custom-{uuid.uuid4().hex[:8]}"
+        cloned_settings = source.settings.clone()
+        cloned_settings.preset_id = new_id
+        dup = Preset(
+            id=new_id,
+            name=(name.strip() if name and name.strip() else f"{source.name} Copy"),
+            description=source.description,
+            builtin=False,
+            settings=cloned_settings,
+        )
+        self.upsert_custom_preset(dup, insert_after_id=source.id)
+        return dup
+
     def delete_custom_preset(self, preset_id: str) -> list[Preset]:
         customs = [p for p in self.load_custom_presets() if p.id != preset_id]
         self.save_custom_presets(customs)

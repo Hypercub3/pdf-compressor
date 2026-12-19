@@ -448,7 +448,8 @@ SETTINGS_TOOLTIPS: dict[str, str] = {
     ),
     "btn_dup_preset": format_tooltip(
         "Duplicate Preset",
-        "Clone the currently selected preset (including built-in presets) into a new editable custom preset.",
+        "Clone the selected preset's saved settings (built-in or custom) into a new editable custom preset.",
+        tip="Any unsaved tab edits stay intact as modified (•) on the active preset so you can immediately Update or Revert them.",
     ),
     "btn_del_preset": format_tooltip(
         "Delete Custom Preset",
@@ -518,7 +519,8 @@ SETTINGS_TOOLTIPS: dict[str, str] = {
     ),
     "mgr_customize_builtin": format_tooltip(
         "Customize Built-in (Clone & Hide)",
-        "Clone this built-in preset into an editable custom preset in the exact same position and automatically hide the original built-in.",
+        "Clone this built-in preset's default settings into an editable custom preset in the exact same position and automatically hide the original built-in.",
+        tip="Any unsaved tab edits on the active preset stay intact as modified (•) on the new custom preset so you can immediately Update or Revert them.",
     ),
     "mgr_toggle_single_vis": format_tooltip(
         "Toggle Built-in Visibility",

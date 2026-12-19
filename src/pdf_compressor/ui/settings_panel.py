@@ -245,14 +245,14 @@ def format_preset_dropdown_label(
     startup_default_id: str = "",
     dirty: bool = False,
 ) -> str:
-    """Format a preset's dropdown label, omitting `(Custom)` when all built-ins are hidden."""
+    """Format a preset's dropdown label, omitting `[Custom]` when all built-ins are hidden."""
     base = (
         preset.name
         if (preset.builtin or not any_builtins_visible)
-        else f"{preset.name} (Custom)"
+        else f"{preset.name} [Custom]"
     )
     if startup_default_id and preset.id == startup_default_id:
-        base = f"★ {base}"
+        base = f"{base} ★"
     if dirty:
         base = f"{base}  •"
     return base
@@ -279,11 +279,14 @@ class PresetManagerDialog(QDialog):
         parent: QWidget | None = None,
         *,
         initial_select_id: str | None = None,
+        active_preset_id_provider: Callable[[], str | None] | None = None,
         current_settings_provider: Callable[[], CompressionSettings] | None = None,
-        on_changed: Callable[[str | None], None] | None = None,
+        on_changed: Callable[..., None] | None = None,
     ) -> None:
         super().__init__(parent)
         self.preset_store = preset_store
+        self._active_preset_id = initial_select_id
+        self._active_preset_id_provider = active_preset_id_provider
         self._current_settings_provider = current_settings_provider
         self._on_changed = on_changed
         self._rebuilding_list = False
@@ -533,9 +536,26 @@ class PresetManagerDialog(QDialog):
 
         self.refresh_list(select_id=initial_select_id)
 
-    def _notify_changed(self, select_id: str | None = None) -> None:
-        if self._on_changed is not None:
-            self._on_changed(select_id)
+    def _current_active_preset_id(self) -> str | None:
+        if self._active_preset_id_provider is not None:
+            return self._active_preset_id_provider()
+        return self._active_preset_id
+
+    def _notify_changed(
+        self,
+        select_id: str | None = None,
+        *,
+        preserve_tab_settings: bool = False,
+    ) -> None:
+        if self._on_changed is None:
+            return
+        if preserve_tab_settings:
+            try:
+                self._on_changed(select_id, preserve_tab_settings=True)
+                return
+            except TypeError:
+                pass
+        self._on_changed(select_id)
 
     def selected_preset(self) -> Preset | None:
         item = self.list_widget.currentItem()
@@ -564,8 +584,8 @@ class PresetManagerDialog(QDialog):
             for idx, p in enumerate(self._all_presets):
                 is_visible = p.id not in hidden
                 tag = "[Built-in]" if p.builtin else "[Custom]"
-                star = "★ " if p.id == startup_id else ""
-                item = QListWidgetItem(f"{star}{p.name}  {tag}")
+                star = " ★" if p.id == startup_id else ""
+                item = QListWidgetItem(f"{p.name}  {tag}{star}")
                 item.setData(Qt.ItemDataRole.UserRole, p.id)
                 item.setToolTip(build_preset_tooltip(p))
 
@@ -734,27 +754,29 @@ class PresetManagerDialog(QDialog):
         preset = self.selected_preset()
         if preset is None or not preset.builtin:
             return
+        was_active = preset.id == self._current_active_preset_id()
         clone = self.preset_store.customize_builtin_preset(preset.id)
+        if was_active:
+            self._active_preset_id = clone.id
         self.refresh_list(select_id=clone.id)
-        self._notify_changed(clone.id)
+        if was_active:
+            self._notify_changed(clone.id, preserve_tab_settings=True)
+        else:
+            self._notify_changed(None)
 
     def _duplicate_selected(self) -> None:
         preset = self.selected_preset()
         if preset is None:
             return
-        pid = f"custom-{uuid.uuid4().hex[:8]}"
-        cloned_settings = preset.settings.clone()
-        cloned_settings.preset_id = pid
-        dup = Preset(
-            id=pid,
-            name=f"{preset.name} Copy",
-            description=preset.description,
-            builtin=False,
-            settings=cloned_settings,
-        )
-        self.preset_store.upsert_custom_preset(dup, insert_after_id=preset.id)
-        self.refresh_list(select_id=pid)
-        self._notify_changed(pid)
+        was_active = preset.id == self._current_active_preset_id()
+        dup = self.preset_store.duplicate_preset(preset.id)
+        if was_active:
+            self._active_preset_id = dup.id
+        self.refresh_list(select_id=dup.id)
+        if was_active:
+            self._notify_changed(dup.id, preserve_tab_settings=True)
+        else:
+            self._notify_changed(None)
 
     def _apply_custom_metadata(self) -> None:
         preset = self.selected_preset()
@@ -772,10 +794,14 @@ class PresetManagerDialog(QDialog):
             builtin=False,
             settings=preset.settings.clone(),
         )
+        was_active = preset.id == self._current_active_preset_id()
         self.preset_store.upsert_custom_preset(updated)
         is_visible = preset.id not in self.preset_store.hidden_preset_ids()
         self.refresh_list(select_id=preset.id)
-        self._notify_changed(preset.id if is_visible else None)
+        if was_active and is_visible:
+            self._notify_changed(preset.id, preserve_tab_settings=True)
+        else:
+            self._notify_changed(None)
 
     def _delete_selected_custom(self) -> None:
         preset = self.selected_preset()
@@ -2369,7 +2395,7 @@ class SettingsPanel(QWidget):
                 append_tooltip_note(
                     SETTINGS_TOOLTIPS["btn_update_preset"],
                     "Disabled",
-                    "Built-in presets are read-only. Use 'Save as New Preset…' or 'Customize (Clone & Hide Built-in)' instead.",
+                    "Built-in presets are read-only. Use 'Save as New Preset…' to save your current overrides directly, or 'Customize (Clone & Hide Built-in)' to create an editable clone and then update it.",
                 )
             )
         else:
@@ -2530,18 +2556,25 @@ class SettingsPanel(QWidget):
         pos = self.btn_preset_menu.mapToGlobal(QPoint(0, self.btn_preset_menu.height() + 2))
         menu.exec(pos)
 
-    def open_preset_manager(self) -> None:
-        """Open the modal `Manage Compression Presets` dialog."""
+    def _create_preset_manager_dialog(self) -> PresetManagerDialog:
+        """Construct the `Manage Compression Presets` dialog wired to this SettingsPanel."""
         cur = self.current_preset()
         initial_id = cur.id if cur is not None else None
 
-        def _on_mgr_changed(preferred_select_id: str | None) -> None:
+        def _on_mgr_changed(
+            preferred_select_id: str | None,
+            *,
+            preserve_tab_settings: bool = False,
+        ) -> None:
             keep_id = preferred_select_id or str(self.combo_preset.currentData() or "")
             prev_preset = self.current_preset()
             self._populate_preset_combo(select_id=keep_id)
             self.presets_changed.emit()
             new_cur = self.current_preset()
-            if preferred_select_id and new_cur is not None and new_cur.id == preferred_select_id:
+            if preserve_tab_settings:
+                self._refresh_preset_header_state()
+                self.settings_changed.emit()
+            elif preferred_select_id and new_cur is not None and new_cur.id == preferred_select_id:
                 self.load_settings(new_cur.settings)
                 self._refresh_preset_header_state()
                 self.settings_changed.emit()
@@ -2552,13 +2585,20 @@ class SettingsPanel(QWidget):
             else:
                 self._refresh_preset_header_state()
 
-        dlg = PresetManagerDialog(
+        return PresetManagerDialog(
             self.preset_store,
             self,
             initial_select_id=initial_id,
+            active_preset_id_provider=lambda: (
+                c.id if (c := self.current_preset()) is not None else None
+            ),
             current_settings_provider=self.collect_settings,
             on_changed=_on_mgr_changed,
         )
+
+    def open_preset_manager(self) -> None:
+        """Open the modal `Manage Compression Presets` dialog."""
+        dlg = self._create_preset_manager_dialog()
         dlg.exec()
 
     def _save_as_new_preset(self) -> None:
@@ -2665,30 +2705,19 @@ class SettingsPanel(QWidget):
 
     def _duplicate_preset(self) -> None:
         cur = self.current_preset()
-        base_name = f"{cur.name} Copy" if cur else "Custom Preset"
-        pid = f"custom-{uuid.uuid4().hex[:8]}"
-        snap = self.collect_settings()
-        snap.preset_id = pid
-        dup = Preset(
-            id=pid,
-            name=base_name,
-            description=cur.description if cur else "",
-            builtin=False,
-            settings=snap,
-        )
-        self.preset_store.upsert_custom_preset(
-            dup, insert_after_id=(cur.id if cur is not None else None)
-        )
-        self._reload_presets(select_id=pid)
+        if cur is None:
+            return
+        dup = self.preset_store.duplicate_preset(cur.id)
+        self._reload_presets(select_id=dup.id, load_selected=False)
+        self.settings_changed.emit()
 
     def _customize_current_builtin(self) -> None:
         cur = self.current_preset()
         if cur is None or not cur.builtin:
             return
-        clone = self.preset_store.customize_builtin_preset(
-            cur.id, settings_override=self.collect_settings()
-        )
-        self._reload_presets(select_id=clone.id)
+        clone = self.preset_store.customize_builtin_preset(cur.id)
+        self._reload_presets(select_id=clone.id, load_selected=False)
+        self.settings_changed.emit()
 
     def _set_current_as_startup_default(self) -> None:
         cur = self.current_preset()
