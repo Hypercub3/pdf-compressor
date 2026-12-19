@@ -39,7 +39,7 @@ python -m pytest -v
 - **`tests/test_cli_and_ui.py`**:
   - End-to-end CLI `compress` and `analyze --json` tests (including PDF 1.3 CCITT G4 enforcement).
   - Real Ghostscript pipeline integration test (automatically skipped if Ghostscript is not installed).
-  - Offscreen PySide6 GUI tests (`QT_QPA_PLATFORM=offscreen`, with `%APPDATA%` isolated to `tmp_path`) exercising `MainWindow`, `SettingsPanel` codec controls, the minimalist Preset bar (`Save… / Update`, `⋯` quick menu, `Revert`, dirty `•` state), `PresetManagerDialog` (drag/`↑`/`↓` reordering, hiding built-ins down to manual `Custom Settings` mode, clone-and-hide built-in customization, printed-name single export, pack import/export, unclipped button geometry, and `remember_last_settings` launch restoration), sidebar horizontal fit without scrollbars, two-way keyboard-editable slider spinboxes, engine-aware auto-dimming and dynamic disabled-state hover tooltips, scope-based per-file overrides (`Global Defaults` vs. `Selected File` scope bar, inline dropdown, per-file Target File Size & Cleanup overrides, `Copy to Global`, `Reset to Global`, `Clear Page Overrides`), **Clear Selected** / `Delete` queue removal (skipping active jobs), modeless `InspectorDialog` (minimize/maximize window flags, live two-way settings sync with its full 4-tab `SettingsPanel` drawer & non-destructive scope switching, short-window unified scrolling via `_AutoHeightTabWidget` + tab-corner estimate controls, PDF switching, rapid page-flipping thread safety, Diff Heatmap + SSIM, OCR overlay, Baseline A pinning, dynamic Render DPI, `Exact` size estimation, and 3-bar Size Breakdown chart with stale-estimate indicators), and rich HTML hover tooltips.
+  - Offscreen PySide6 GUI tests (`QT_QPA_PLATFORM=offscreen`, with `%APPDATA%` isolated to `tmp_path`) exercising `MainWindow`, `SettingsPanel` codec controls, the minimalist Preset bar (`[ Preset ▾ ] [ ⋯ ]` quick menu with `Update` / `Save as New Preset…`, `Revert`, dirty `•` state, and metadata-preserving rename), `PresetManagerDialog` (drag/`↑`/`↓` reordering, hiding built-in and custom presets down to manual `Custom Settings` mode, clone-and-hide built-in customization, printed-name single export, pack import/export, unclipped button geometry, and `remember_last_settings` launch restoration), sidebar horizontal fit without scrollbars, two-way keyboard-editable slider spinboxes, engine-aware auto-dimming and dynamic disabled-state hover tooltips, scope-based per-file overrides (`Global Defaults` vs. `Selected File` scope bar, inline dropdown, per-file Target File Size & Cleanup overrides, `Copy to Global`, `Reset to Global`, `Clear Page Overrides`), **Clear Selected** / `Delete` queue removal (skipping active jobs), modeless `InspectorDialog` (minimize/maximize window flags, live two-way settings sync with its full 4-tab `SettingsPanel` drawer & non-destructive scope switching, short-window unified scrolling via `_AutoHeightTabWidget` + tab-corner estimate controls, PDF switching, rapid page-flipping thread safety, Diff Heatmap + SSIM, OCR overlay, Baseline A pinning, dynamic Render DPI, `Exact` size estimation, and 3-bar Size Breakdown chart with stale-estimate indicators), and rich HTML hover tooltips.
 
 Run a targeted subset:
 
@@ -82,7 +82,7 @@ python build_exe.py --onefile
 
 ## 4. Release Packaging & Checksums
 
-When preparing a release (e.g., `releases/v1.1.3/`):
+When preparing a release (e.g., `releases/v1.1.4/`):
 
 1. Bump `__version__` in `src/pdf_compressor/__init__.py` and `version` in `pyproject.toml`.
 2. Run `python -m pytest -v` and confirm all tests pass.
@@ -90,5 +90,5 @@ When preparing a release (e.g., `releases/v1.1.3/`):
 4. Generate SHA-256 verification checksums in PowerShell:
 
 ```powershell
-Get-FileHash .\PDFCompressor-v1.1.3-win64-portable.zip, .\PDFCompressor-v1.1.3-win64.exe -Algorithm SHA256
+Get-FileHash .\PDFCompressor-v1.1.4-win64-portable.zip, .\PDFCompressor-v1.1.4-win64.exe -Algorithm SHA256
 ```

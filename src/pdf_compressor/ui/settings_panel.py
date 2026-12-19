@@ -265,6 +265,11 @@ def _preset_export_filename(name: str, *, fallback: str = "Preset") -> str:
     return f"{stem}.json"
 
 
+def _escape_menu_text(text: str) -> str:
+    """Escape literal ampersands for Qt QMenu action labels so they aren't treated as mnemonics."""
+    return text.replace("&", "&&")
+
+
 class PresetManagerDialog(QDialog):
     """Modal dialog to reorder, hide/show, customize, edit, and bulk import/export compression presets."""
 
@@ -295,7 +300,7 @@ class PresetManagerDialog(QDialog):
 
         subtitle = QLabel(
             "Drag rows or use ↑/↓ to reorder presets (custom presets can sit above built-ins). "
-            "Uncheck built-in presets to hide them from dropdowns."
+            "Uncheck any preset to hide it from dropdowns."
         )
         subtitle.setObjectName("MutedLabel")
         subtitle.setWordWrap(True)
@@ -425,7 +430,7 @@ class PresetManagerDialog(QDialog):
         self.btn_toggle_single_vis.setObjectName("ActionBtn")
         self.btn_toggle_single_vis.setFixedHeight(28)
         set_tooltip(self.btn_toggle_single_vis, SETTINGS_TOOLTIPS["mgr_toggle_single_vis"])
-        self.btn_toggle_single_vis.clicked.connect(self._toggle_selected_builtin_visibility)
+        self.btn_toggle_single_vis.clicked.connect(self._toggle_selected_preset_visibility)
 
         self.btn_dup_builtin = QPushButton("Duplicate")
         self.btn_dup_builtin.setObjectName("ActionBtn")
@@ -452,13 +457,17 @@ class PresetManagerDialog(QDialog):
         lbl_desc = QLabel("Description / Tooltip Notes:")
         lbl_desc.setObjectName("MutedLabel")
         self.edit_custom_desc = QPlainTextEdit()
-        self.edit_custom_desc.setMinimumHeight(76)
+        self.edit_custom_desc.setMinimumHeight(72)
         set_tooltip(self.edit_custom_desc, SETTINGS_TOOLTIPS["mgr_edit_desc"])
+
+        self.lbl_custom_status = QLabel("")
+        self.lbl_custom_status.setObjectName("MutedLabel")
 
         pc_lay.addWidget(lbl_name)
         pc_lay.addWidget(self.edit_custom_name)
         pc_lay.addWidget(lbl_desc)
         pc_lay.addWidget(self.edit_custom_desc, stretch=1)
+        pc_lay.addWidget(self.lbl_custom_status)
 
         pc_btns = QHBoxLayout()
         pc_btns.setSpacing(6)
@@ -478,12 +487,23 @@ class PresetManagerDialog(QDialog):
         pc_btns.addWidget(self.btn_dup_custom)
         pc_lay.addLayout(pc_btns)
 
-        self.btn_delete_custom = QPushButton("Delete Custom Preset")
+        pc_vis_del = QHBoxLayout()
+        pc_vis_del.setSpacing(6)
+        self.btn_toggle_custom_vis = QPushButton("Hide Preset")
+        self.btn_toggle_custom_vis.setObjectName("ActionBtn")
+        self.btn_toggle_custom_vis.setFixedHeight(28)
+        set_tooltip(self.btn_toggle_custom_vis, SETTINGS_TOOLTIPS["mgr_toggle_custom_vis"])
+        self.btn_toggle_custom_vis.clicked.connect(self._toggle_selected_preset_visibility)
+
+        self.btn_delete_custom = QPushButton("Delete Preset")
         self.btn_delete_custom.setObjectName("DangerActionBtn")
         self.btn_delete_custom.setFixedHeight(28)
         set_tooltip(self.btn_delete_custom, SETTINGS_TOOLTIPS["btn_del_preset"])
         self.btn_delete_custom.clicked.connect(self._delete_selected_custom)
-        pc_lay.addWidget(self.btn_delete_custom)
+
+        pc_vis_del.addWidget(self.btn_toggle_custom_vis, stretch=1)
+        pc_vis_del.addWidget(self.btn_delete_custom, stretch=1)
+        pc_lay.addLayout(pc_vis_del)
 
         self.detail_stack.addWidget(page_builtin)
         self.detail_stack.addWidget(page_custom)
@@ -534,7 +554,7 @@ class PresetManagerDialog(QDialog):
             target_id = cur.id if cur is not None else ""
 
         self._all_presets = self.preset_store.list_presets(include_hidden=True)
-        hidden = self.preset_store.hidden_builtin_ids()
+        hidden = self.preset_store.hidden_preset_ids()
         startup_id = self.preset_store.startup_preset_id()
 
         self._rebuilding_list = True
@@ -542,7 +562,7 @@ class PresetManagerDialog(QDialog):
             self.list_widget.clear()
             sel_row = 0
             for idx, p in enumerate(self._all_presets):
-                is_visible = not (p.builtin and p.id in hidden)
+                is_visible = p.id not in hidden
                 tag = "[Built-in]" if p.builtin else "[Custom]"
                 star = "★ " if p.id == startup_id else ""
                 item = QListWidgetItem(f"{star}{p.name}  {tag}")
@@ -553,9 +573,8 @@ class PresetManagerDialog(QDialog):
                     Qt.ItemFlag.ItemIsEnabled
                     | Qt.ItemFlag.ItemIsSelectable
                     | Qt.ItemFlag.ItemIsDragEnabled
+                    | Qt.ItemFlag.ItemIsUserCheckable
                 )
-                if p.builtin:
-                    flags |= Qt.ItemFlag.ItemIsUserCheckable
                 item.setFlags(flags)
                 item.setCheckState(
                     Qt.CheckState.Checked if is_visible else Qt.CheckState.Unchecked
@@ -604,7 +623,7 @@ class PresetManagerDialog(QDialog):
             self.detail_stack.setCurrentIndex(0)
             self.lbl_builtin_title.setText(preset.name)
             self.lbl_builtin_desc.setText(preset.description)
-            hidden = preset.id in self.preset_store.hidden_builtin_ids()
+            hidden = preset.id in self.preset_store.hidden_preset_ids()
             self.lbl_builtin_status.setText(
                 "Visibility: Hidden from dropdowns"
                 if hidden
@@ -618,6 +637,15 @@ class PresetManagerDialog(QDialog):
             self.detail_stack.setCurrentIndex(1)
             self.edit_custom_name.setText(preset.name)
             self.edit_custom_desc.setPlainText(preset.description)
+            hidden = preset.id in self.preset_store.hidden_preset_ids()
+            self.lbl_custom_status.setText(
+                "Visibility: Hidden from dropdowns"
+                if hidden
+                else "Visibility: Shown in dropdowns"
+            )
+            self.btn_toggle_custom_vis.setText(
+                "Show Preset" if hidden else "Hide Preset"
+            )
 
     def _on_selection_changed(self, _row: int) -> None:
         if not self._rebuilding_list:
@@ -628,10 +656,10 @@ class PresetManagerDialog(QDialog):
             return
         pid = str(item.data(Qt.ItemDataRole.UserRole) or "")
         preset = next((p for p in self._all_presets if p.id == pid), None)
-        if preset is None or not preset.builtin:
+        if preset is None:
             return
         visible = item.checkState() == Qt.CheckState.Checked
-        self.preset_store.set_builtin_visible(pid, visible)
+        self.preset_store.set_preset_visible(pid, visible)
         self.refresh_list(select_id=pid)
         self._notify_changed(pid if visible else None)
 
@@ -683,21 +711,24 @@ class PresetManagerDialog(QDialog):
         preset = self.selected_preset()
         if preset is None:
             return
-        if preset.builtin:
-            self.preset_store.set_builtin_visible(preset.id, True)
+        self.preset_store.set_preset_visible(preset.id, True)
         self.preset_store.set_startup_preset_id(preset.id)
         self.refresh_list(select_id=preset.id)
         self._notify_changed(None)
 
-    def _toggle_selected_builtin_visibility(self) -> None:
+    def _toggle_selected_preset_visibility(self) -> None:
         preset = self.selected_preset()
-        if preset is None or not preset.builtin:
+        if preset is None:
             return
-        currently_hidden = preset.id in self.preset_store.hidden_builtin_ids()
+        currently_hidden = preset.id in self.preset_store.hidden_preset_ids()
         new_vis = currently_hidden
-        self.preset_store.set_builtin_visible(preset.id, new_vis)
+        self.preset_store.set_preset_visible(preset.id, new_vis)
         self.refresh_list(select_id=preset.id)
         self._notify_changed(preset.id if new_vis else None)
+
+    def _toggle_selected_builtin_visibility(self) -> None:
+        """Backwards-compatible alias for toggling the selected preset's visibility."""
+        self._toggle_selected_preset_visibility()
 
     def _customize_selected_builtin(self) -> None:
         preset = self.selected_preset()
@@ -742,8 +773,9 @@ class PresetManagerDialog(QDialog):
             settings=preset.settings.clone(),
         )
         self.preset_store.upsert_custom_preset(updated)
+        is_visible = preset.id not in self.preset_store.hidden_preset_ids()
         self.refresh_list(select_id=preset.id)
-        self._notify_changed(preset.id)
+        self._notify_changed(preset.id if is_visible else None)
 
     def _delete_selected_custom(self) -> None:
         preset = self.selected_preset()
@@ -770,8 +802,13 @@ class PresetManagerDialog(QDialog):
         try:
             imported = self.preset_store.import_presets(Path(path), apply_pack_layout=True)
             last_id = imported[-1].id
+            hidden = self.preset_store.hidden_preset_ids()
+            preferred_vis = next(
+                (p.id for p in reversed(imported) if p.id not in hidden),
+                None,
+            )
             self.refresh_list(select_id=last_id)
-            self._notify_changed(last_id)
+            self._notify_changed(preferred_vis)
         except Exception as exc:
             QMessageBox.warning(self, "Import Failed", f"Could not load preset JSON:\n{exc}")
 
@@ -960,13 +997,6 @@ class SettingsPanel(QWidget):
             if self.combo_preset.view().viewport() is not None:
                 self.combo_preset.view().viewport().setToolTipDuration(TOOLTIP_PERSIST_MS)
         row_preset.addWidget(self.combo_preset, stretch=1)
-
-        self.btn_save_preset = QPushButton("Save…")
-        self.btn_save_preset.setObjectName("ActionBtn")
-        self.btn_save_preset.setFixedHeight(26)
-        set_tooltip(self.btn_save_preset, SETTINGS_TOOLTIPS["btn_save_preset"])
-        self.btn_save_preset.clicked.connect(self._on_primary_save_or_update_clicked)
-        row_preset.addWidget(self.btn_save_preset)
 
         self.btn_preset_menu = QPushButton("⋯")
         self.btn_preset_menu.setObjectName("IconBtn")
@@ -2252,34 +2282,16 @@ class SettingsPanel(QWidget):
 
         if cur is None:
             self.lbl_preset_desc.setText(
-                "Manual compression settings — adjust any tab below or click Save… to create a preset."
+                "Manual compression settings — adjust any tab below or open ⋯ to save as a preset."
             )
             set_tooltip(self.lbl_preset_desc, build_manual_custom_settings_tooltip())
             self.btn_revert_preset.setVisible(False)
-            self._set_primary_save_button_mode(update_mode=False)
             return
 
         desc = f"(Modified) {cur.description}" if dirty else cur.description
         self.lbl_preset_desc.setText(desc)
         set_tooltip(self.lbl_preset_desc, build_preset_tooltip(cur))
         self.btn_revert_preset.setVisible(dirty)
-        self._set_primary_save_button_mode(update_mode=(not cur.builtin and dirty))
-
-    def _set_primary_save_button_mode(self, *, update_mode: bool) -> None:
-        target_name = "PrimaryActionBtn" if update_mode else "ActionBtn"
-        target_text = "Update" if update_mode else "Save…"
-        if self.btn_save_preset.text() != target_text:
-            self.btn_save_preset.setText(target_text)
-        if self.btn_save_preset.objectName() != target_name:
-            self.btn_save_preset.setObjectName(target_name)
-            style = self.btn_save_preset.style()
-            if style is not None:
-                style.unpolish(self.btn_save_preset)
-                style.polish(self.btn_save_preset)
-        set_tooltip(
-            self.btn_save_preset,
-            SETTINGS_TOOLTIPS["btn_update_preset" if update_mode else "btn_save_preset"],
-        )
 
     def select_preset_by_id(self, preset_id: str) -> bool:
         """Select a preset in the dropdown by ID (triggers preset load & `settings_changed`)."""
@@ -2318,13 +2330,6 @@ class SettingsPanel(QWidget):
         self._refresh_preset_header_state()
         self.settings_changed.emit()
 
-    def _on_primary_save_or_update_clicked(self) -> None:
-        cur = self.current_preset()
-        if cur is not None and not cur.builtin and self.is_preset_dirty():
-            self._update_active_custom_preset_settings()
-        else:
-            self._save_as_new_preset()
-
     def _revert_to_current_preset(self) -> None:
         cur = self.current_preset()
         if cur is None:
@@ -2338,41 +2343,112 @@ class SettingsPanel(QWidget):
         dirty = self.is_preset_dirty()
         is_custom = bool(cur is not None and not cur.builtin)
         is_builtin = bool(cur is not None and cur.builtin)
+        safe_name = _escape_menu_text(cur.name) if cur is not None else ""
         startup_id = self.preset_store.startup_preset_id()
-        hidden_cnt = len(self.preset_store.hidden_builtin_ids())
+        hidden_cnt = len(self.preset_store.hidden_preset_ids())
 
         menu = QMenu(self)
         menu.setToolTipsVisible(True)
+
+        # Group 1 — Save / Update / Revert (current settings)
+        update_lbl = f'Update "{safe_name}"' if is_custom and cur is not None else "Update Custom Preset"
+        act_update = menu.addAction(update_lbl)
+        act_update.setEnabled(bool(is_custom and dirty))
+        if is_custom and dirty:
+            act_update.setToolTip(SETTINGS_TOOLTIPS["btn_update_preset"])
+        elif is_custom:
+            act_update.setToolTip(
+                append_tooltip_note(
+                    SETTINGS_TOOLTIPS["btn_update_preset"],
+                    "Disabled",
+                    "Current settings already match this saved preset.",
+                )
+            )
+        elif is_builtin:
+            act_update.setToolTip(
+                append_tooltip_note(
+                    SETTINGS_TOOLTIPS["btn_update_preset"],
+                    "Disabled",
+                    "Built-in presets are read-only. Use 'Save as New Preset…' or 'Customize (Clone & Hide Built-in)' instead.",
+                )
+            )
+        else:
+            act_update.setToolTip(
+                append_tooltip_note(
+                    SETTINGS_TOOLTIPS["btn_update_preset"],
+                    "Disabled",
+                    "No custom preset is selected. Use 'Save as New Preset…' to create one.",
+                )
+            )
+        act_update.triggered.connect(self._update_active_custom_preset_settings)
 
         act_save_new = menu.addAction("Save as New Preset…")
         act_save_new.setToolTip(SETTINGS_TOOLTIPS["btn_save_preset"])
         act_save_new.triggered.connect(self._save_as_new_preset)
 
-        update_lbl = f'Update "{cur.name}"' if is_custom and cur is not None else "Update Custom Preset"
-        act_update = menu.addAction(update_lbl)
-        act_update.setEnabled(is_custom)
-        act_update.setToolTip(SETTINGS_TOOLTIPS["btn_update_preset"])
-        act_update.triggered.connect(self._update_active_custom_preset_settings)
-
-        act_edit_meta = menu.addAction("Rename / Edit Description…")
-        act_edit_meta.setEnabled(is_custom)
-        act_edit_meta.setToolTip(SETTINGS_TOOLTIPS["mgr_apply_meta"])
-        act_edit_meta.triggered.connect(self._rename_custom_preset_dialog)
-
         act_revert = menu.addAction("Revert Unsaved Changes")
         act_revert.setEnabled(bool(cur is not None and dirty))
-        act_revert.setToolTip(SETTINGS_TOOLTIPS["btn_revert_preset"])
+        if cur is not None and dirty:
+            act_revert.setToolTip(SETTINGS_TOOLTIPS["btn_revert_preset"])
+        elif cur is None:
+            act_revert.setToolTip(
+                append_tooltip_note(
+                    SETTINGS_TOOLTIPS["btn_revert_preset"],
+                    "Disabled",
+                    "No saved preset is currently selected.",
+                )
+            )
+        else:
+            act_revert.setToolTip(
+                append_tooltip_note(
+                    SETTINGS_TOOLTIPS["btn_revert_preset"],
+                    "Disabled",
+                    "Current settings already match this saved preset.",
+                )
+            )
         act_revert.triggered.connect(self._revert_to_current_preset)
 
         menu.addSeparator()
 
+        # Group 2 — Active Preset Management
+        act_edit_meta = menu.addAction("Rename / Edit Description…")
+        act_edit_meta.setEnabled(is_custom)
+        if is_custom:
+            act_edit_meta.setToolTip(SETTINGS_TOOLTIPS["menu_rename_preset"])
+        elif is_builtin:
+            act_edit_meta.setToolTip(
+                append_tooltip_note(
+                    SETTINGS_TOOLTIPS["menu_rename_preset"],
+                    "Disabled",
+                    "Built-in presets are read-only.",
+                )
+            )
+        else:
+            act_edit_meta.setToolTip(
+                append_tooltip_note(
+                    SETTINGS_TOOLTIPS["menu_rename_preset"],
+                    "Disabled",
+                    "No custom preset is currently selected.",
+                )
+            )
+        act_edit_meta.triggered.connect(self._rename_custom_preset_dialog)
+
         act_dup = menu.addAction("Duplicate Preset")
         act_dup.setEnabled(cur is not None)
-        act_dup.setToolTip(SETTINGS_TOOLTIPS["btn_dup_preset"])
+        if cur is not None:
+            act_dup.setToolTip(SETTINGS_TOOLTIPS["btn_dup_preset"])
+        else:
+            act_dup.setToolTip(
+                append_tooltip_note(
+                    SETTINGS_TOOLTIPS["btn_dup_preset"],
+                    "Disabled",
+                    "No saved preset is selected. Use 'Save as New Preset…' instead.",
+                )
+            )
         act_dup.triggered.connect(self._duplicate_preset)
 
         if is_builtin:
-            act_customize = menu.addAction("Customize (Clone & Hide Built-in)")
+            act_customize = menu.addAction("Customize (Clone && Hide Built-in)")
             act_customize.setToolTip(SETTINGS_TOOLTIPS["mgr_customize_builtin"])
             act_customize.triggered.connect(self._customize_current_builtin)
 
@@ -2381,40 +2457,71 @@ class SettingsPanel(QWidget):
             "★ Startup Default" if is_cur_startup else "★ Set as Startup Default"
         )
         act_startup.setEnabled(bool(cur is not None and not is_cur_startup))
-        act_startup.setToolTip(SETTINGS_TOOLTIPS["mgr_set_startup"])
+        if cur is None:
+            act_startup.setToolTip(
+                append_tooltip_note(
+                    SETTINGS_TOOLTIPS["mgr_set_startup"],
+                    "Disabled",
+                    "No saved preset is currently selected.",
+                )
+            )
+        elif is_cur_startup:
+            act_startup.setToolTip(
+                append_tooltip_note(
+                    SETTINGS_TOOLTIPS["mgr_set_startup"],
+                    "Active",
+                    "This preset is already your pinned Startup Default.",
+                )
+            )
+        else:
+            act_startup.setToolTip(SETTINGS_TOOLTIPS["mgr_set_startup"])
         act_startup.triggered.connect(self._set_current_as_startup_default)
 
         if cur is None:
             act_hide_del = menu.addAction("Hide / Delete Preset")
             act_hide_del.setEnabled(False)
+            act_hide_del.setToolTip(
+                append_tooltip_note(
+                    SETTINGS_TOOLTIPS["btn_del_preset"],
+                    "Disabled",
+                    "No saved preset is currently selected.",
+                )
+            )
         elif cur.builtin:
-            act_hide_del = menu.addAction(f'Hide "{cur.name}"')
+            act_hide_del = menu.addAction(f'Hide "{safe_name}"')
             act_hide_del.setToolTip(SETTINGS_TOOLTIPS["btn_hide_preset"])
-            act_hide_del.triggered.connect(self._hide_current_builtin)
+            act_hide_del.triggered.connect(self._hide_current_preset)
         else:
-            act_hide_del = menu.addAction(f'Delete "{cur.name}"')
-            act_hide_del.setToolTip(SETTINGS_TOOLTIPS["btn_del_preset"])
-            act_hide_del.triggered.connect(self._delete_preset)
+            act_hide = menu.addAction(f'Hide "{safe_name}"')
+            act_hide.setToolTip(SETTINGS_TOOLTIPS["btn_hide_custom_preset"])
+            act_hide.triggered.connect(self._hide_current_preset)
+
+            act_del = menu.addAction(f'Delete "{safe_name}"')
+            act_del.setToolTip(SETTINGS_TOOLTIPS["btn_del_preset"])
+            act_del.triggered.connect(self._delete_preset)
 
         menu.addSeparator()
 
+        # Group 3 — Import / Export
         act_imp = menu.addAction("Import Preset / Pack…")
         act_imp.setToolTip(SETTINGS_TOOLTIPS["btn_imp_preset"])
         act_imp.triggered.connect(self._import_preset)
 
-        act_exp = menu.addAction("Export Current Preset…")
+        exp_lbl = "Export Current Preset…" if cur is not None else "Export Current Settings…"
+        act_exp = menu.addAction(exp_lbl)
         act_exp.setToolTip(SETTINGS_TOOLTIPS["btn_exp_preset"])
         act_exp.triggered.connect(self._export_preset)
 
         menu.addSeparator()
 
+        # Group 4 — Preset Manager
         mgr_lbl = (
             f"Manage Compression Presets… ({hidden_cnt} hidden)"
             if hidden_cnt > 0
             else "Manage Compression Presets…"
         )
         act_mgr = menu.addAction(mgr_lbl)
-        act_mgr.setToolTip(SETTINGS_TOOLTIPS["mgr_list"])
+        act_mgr.setToolTip(SETTINGS_TOOLTIPS["menu_manage_presets"])
         act_mgr.triggered.connect(self.open_preset_manager)
         return menu
 
@@ -2457,12 +2564,14 @@ class SettingsPanel(QWidget):
     def _save_as_new_preset(self) -> None:
         cur = self.current_preset()
         default_name = f"{cur.name} Custom" if (cur and cur.builtin) else (cur.name if cur else "My Custom Preset")
-        name, ok = QInputDialog.getText(self, "Save Custom Preset", "Preset Name:", text=default_name)
+        name, ok = QInputDialog.getText(self, "Save as New Preset", "Preset Name:", text=default_name)
         if not ok or not name.strip():
             return
-        desc, _ = self._prompt_preset_description(
+        desc, ok = self._prompt_preset_description(
             cur.description if (cur and not cur.builtin) else ""
         )
+        if not ok:
+            return
         pid = f"custom-{uuid.uuid4().hex[:8]}"
         snap = self.collect_settings()
         snap.preset_id = pid
@@ -2514,14 +2623,14 @@ class SettingsPanel(QWidget):
         desc, ok = self._prompt_preset_description(cur.description)
         if not ok:
             return
-        snap = self.collect_settings()
-        snap.preset_id = cur.id
+        saved_settings = cur.settings.clone()
+        saved_settings.preset_id = cur.id
         updated_preset = Preset(
             id=cur.id,
             name=name.strip(),
             description=desc.strip() or "User-defined custom compression preset.",
             builtin=False,
-            settings=snap,
+            settings=saved_settings,
         )
         self.preset_store.upsert_custom_preset(updated_preset)
         self._reload_presets(select_id=cur.id, load_selected=False)
@@ -2589,14 +2698,21 @@ class SettingsPanel(QWidget):
         self._refresh_preset_header_state()
         self.presets_changed.emit()
 
-    def _hide_current_builtin(self) -> None:
+    def _hide_current_preset(self) -> None:
         cur = self.current_preset()
-        if cur is None or not cur.builtin:
+        if cur is None:
             return
-        self.preset_store.set_builtin_visible(cur.id, False)
+        self.preset_store.set_preset_visible(cur.id, False)
         remaining = self.preset_store.list_presets()
         # Only load next preset if one remains; in zero-preset mode, keep current manual settings intact
         self._reload_presets(select_id=None, load_selected=bool(remaining))
+
+    def _hide_current_builtin(self) -> None:
+        """Backwards-compatible alias for hiding the currently selected built-in preset."""
+        cur = self.current_preset()
+        if cur is None or not cur.builtin:
+            return
+        self._hide_current_preset()
 
     def _delete_preset(self) -> None:
         cur = self.current_preset()
@@ -2641,7 +2757,12 @@ class SettingsPanel(QWidget):
         if path:
             try:
                 imported = self.preset_store.import_presets(Path(path), apply_pack_layout=True)
-                self._reload_presets(select_id=imported[-1].id)
+                hidden = self.preset_store.hidden_preset_ids()
+                preferred = next(
+                    (p.id for p in reversed(imported) if p.id not in hidden),
+                    None,
+                )
+                self._reload_presets(select_id=preferred)
             except Exception as exc:
                 QMessageBox.warning(self, "Import Failed", f"Could not load preset JSON:\n{exc}")
 

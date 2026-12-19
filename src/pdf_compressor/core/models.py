@@ -965,7 +965,7 @@ class PresetStore:
         self.prefs_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
     # ------------------------------------------------------------------
-    # Built-in Visibility & Unified Preset Ordering
+    # Preset Visibility (Built-in & Custom) & Unified Preset Ordering
     # ------------------------------------------------------------------
 
     def hidden_builtin_ids(self) -> set[str]:
@@ -982,6 +982,24 @@ class PresetStore:
         self.save_preferences({"hidden_builtin_presets": cleaned})
         return set(cleaned)
 
+    def hidden_custom_ids(self) -> set[str]:
+        """Return the set of custom preset IDs currently hidden by the user."""
+        valid_customs = {p.id for p in self.load_custom_presets()}
+        raw = self.load_preferences().get("hidden_custom_presets", [])
+        if not isinstance(raw, list):
+            return set()
+        return {str(pid) for pid in raw if str(pid) in valid_customs}
+
+    def set_hidden_custom_ids(self, hidden_ids: set[str] | list[str]) -> set[str]:
+        valid_customs = {p.id for p in self.load_custom_presets()}
+        cleaned = sorted({str(pid) for pid in hidden_ids if str(pid) in valid_customs})
+        self.save_preferences({"hidden_custom_presets": cleaned})
+        return set(cleaned)
+
+    def hidden_preset_ids(self) -> set[str]:
+        """Return the combined set of hidden built-in and hidden custom preset IDs."""
+        return self.hidden_builtin_ids() | self.hidden_custom_ids()
+
     def set_builtin_visible(self, preset_id: str, visible: bool) -> None:
         hidden = self.hidden_builtin_ids()
         if visible:
@@ -989,6 +1007,22 @@ class PresetStore:
         else:
             hidden.add(preset_id)
         self.set_hidden_builtin_ids(hidden)
+
+    def set_custom_visible(self, preset_id: str, visible: bool) -> None:
+        hidden = self.hidden_custom_ids()
+        if visible:
+            hidden.discard(preset_id)
+        else:
+            hidden.add(preset_id)
+        self.set_hidden_custom_ids(hidden)
+
+    def set_preset_visible(self, preset_id: str, visible: bool) -> None:
+        """Show or hide any preset (built-in or custom) by ID."""
+        valid_builtins = {p.id for p in build_builtin_presets()}
+        if preset_id in valid_builtins:
+            self.set_builtin_visible(preset_id, visible)
+        else:
+            self.set_custom_visible(preset_id, visible)
 
     def set_all_builtins_hidden(self, hidden: bool) -> None:
         if hidden:
@@ -1020,16 +1054,17 @@ class PresetStore:
         self.save_preferences({"preset_order": cleaned})
 
     def reset_order_and_visibility(self) -> None:
-        """Restore all built-in presets and reset dropdown order to built-ins followed by custom presets."""
+        """Restore all hidden built-in and custom presets and reset dropdown order to built-ins followed by custom presets."""
         self.save_preferences(
             {
                 "hidden_builtin_presets": [],
+                "hidden_custom_presets": [],
                 "preset_order": [],
             }
         )
 
     def list_presets(self, *, include_hidden: bool = False) -> list[Preset]:
-        """Return presets in user-configured order, excluding hidden built-ins unless *include_hidden* is True."""
+        """Return presets in user-configured order, excluding hidden presets unless *include_hidden* is True."""
         all_presets = build_builtin_presets()
         all_presets.extend(self.load_custom_presets())
         by_id = {p.id: p for p in all_presets}
@@ -1048,8 +1083,8 @@ class PresetStore:
 
         if include_hidden:
             return ordered
-        hidden = self.hidden_builtin_ids()
-        return [p for p in ordered if not (p.builtin and p.id in hidden)]
+        hidden = self.hidden_preset_ids()
+        return [p for p in ordered if p.id not in hidden]
 
     def any_builtins_visible(self) -> bool:
         return any(p.builtin for p in self.list_presets(include_hidden=False))
@@ -1205,6 +1240,11 @@ class PresetStore:
         order = self.preset_order()
         if preset_id in order:
             self.set_preset_order([pid for pid in order if pid != preset_id])
+        raw_hidden_custom = self.load_preferences().get("hidden_custom_presets", [])
+        if isinstance(raw_hidden_custom, list) and preset_id in raw_hidden_custom:
+            self.set_hidden_custom_ids(
+                [str(pid) for pid in raw_hidden_custom if str(pid) != preset_id]
+            )
         if self.startup_preset_id() == preset_id:
             self.set_startup_preset_id(DEFAULT_STARTUP_PRESET_ID)
         return customs
@@ -1213,18 +1253,20 @@ class PresetStore:
         dest.write_text(json.dumps(preset.to_dict(), indent=2), encoding="utf-8")
 
     def export_preset_pack(self, dest: Path, *, presets: list[Preset] | None = None) -> int:
-        """Export custom presets (plus preset order and hidden built-in IDs) into a portable JSON pack."""
+        """Export custom presets (plus preset order and hidden preset IDs) into a portable JSON pack."""
         custom_list = (
             [p for p in presets if not p.builtin]
             if presets is not None
             else self.load_custom_presets()
         )
+        exported_custom_ids = {p.id for p in custom_list}
         payload = {
             "format": "pdf_compressor_preset_pack",
             "version": 1,
             "presets": [p.to_dict() for p in custom_list],
             "preset_order": self.preset_order(),
             "hidden_builtin_presets": sorted(self.hidden_builtin_ids()),
+            "hidden_custom_presets": sorted(self.hidden_custom_ids() & exported_custom_ids),
         }
         dest.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         return len(custom_list)
@@ -1234,6 +1276,7 @@ class PresetStore:
         raw = json.loads(src.read_text(encoding="utf-8"))
         builtin_ids = {p.id for p in build_builtin_presets()}
         items: list[dict[str, Any]] = []
+        raw_hidden_custom: list[str] | None = None
         if isinstance(raw, dict) and isinstance(raw.get("presets"), list):
             items = [it for it in raw["presets"] if isinstance(it, dict)]
             if apply_pack_layout:
@@ -1241,6 +1284,8 @@ class PresetStore:
                     self.set_hidden_builtin_ids(raw["hidden_builtin_presets"])
                 if isinstance(raw.get("preset_order"), list):
                     self.set_preset_order([str(x) for x in raw["preset_order"]])
+                if isinstance(raw.get("hidden_custom_presets"), list):
+                    raw_hidden_custom = [str(x) for x in raw["hidden_custom_presets"]]
         elif isinstance(raw, list):
             items = [it for it in raw if isinstance(it, dict)]
         elif isinstance(raw, dict):
@@ -1252,13 +1297,21 @@ class PresetStore:
             raise ValueError("No presets found in JSON file.")
 
         imported: list[Preset] = []
+        id_remap: dict[str, str] = {}
         for item in items:
             preset = Preset.from_dict(item, force_custom=True)
+            orig_id = preset.id
             if preset.id in builtin_ids:
                 preset.id = f"custom-{uuid.uuid4().hex[:8]}"
+            id_remap[orig_id] = preset.id
             preset.settings.preset_id = preset.id
             self.upsert_custom_preset(preset)
             imported.append(preset)
+
+        if raw_hidden_custom is not None:
+            mapped_hidden = [id_remap.get(pid, pid) for pid in raw_hidden_custom]
+            self.set_hidden_custom_ids(mapped_hidden)
+
         return imported
 
     def import_preset(self, src: Path) -> Preset:

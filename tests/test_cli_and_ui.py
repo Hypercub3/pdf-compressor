@@ -1200,24 +1200,45 @@ def test_preset_store_visibility_reordering_pack_and_launch_state(tmp_path: Path
     store.set_preset_order(new_order)
     assert store.list_presets()[0].id == clone.id
 
-    # Export and re-import preset pack into a clean store
+    # Create a second custom preset and hide it -> excluded from list_presets(), included when include_hidden=True
+    hidden_custom = store.customize_builtin_preset("web", name="Archived Web")
+    store.set_preset_visible(hidden_custom.id, False)
+    assert hidden_custom.id in store.hidden_custom_ids()
+    assert hidden_custom.id in store.hidden_preset_ids()
+    assert hidden_custom.id not in [p.id for p in store.list_presets()]
+    assert hidden_custom.id in [p.id for p in store.list_presets(include_hidden=True)]
+
+    # Export and re-import preset pack into a clean store (preserves hidden built-ins AND hidden custom presets)
     pack_file = tmp_path / "pack.json"
     exported_cnt = store.export_preset_pack(pack_file)
-    assert exported_cnt == 1
+    assert exported_cnt == 2
 
     store2 = PresetStore(config_dir=tmp_path / "cfg2")
     imported = store2.import_presets(pack_file, apply_pack_layout=True)
-    assert len(imported) == 1
+    assert len(imported) == 2
     assert "ebook" in store2.hidden_builtin_ids()
+    assert hidden_custom.id in store2.hidden_custom_ids()
+    assert hidden_custom.id not in [p.id for p in store2.list_presets()]
     assert store2.list_presets()[0].id == clone.id
 
-    # Hide all built-ins and delete custom preset -> zero visible presets resolves cleanly to manual mode
+    # Hide all built-ins and hide remaining custom preset -> zero visible presets resolves cleanly to manual mode
     store2.set_all_builtins_hidden(True)
-    store2.delete_custom_preset(clone.id)
+    store2.set_custom_visible(clone.id, False)
     assert store2.list_presets() == []
+    assert len(store2.load_custom_presets()) == 2  # still saved, only hidden
     pid, launch_s = store2.resolve_launch_state()
     assert pid == CUSTOM_MANUAL_PRESET_ID
     assert launch_s.preset_id == "custom"
+
+    # Deleting a hidden custom preset removes its ID from hidden_custom_presets
+    store2.delete_custom_preset(hidden_custom.id)
+    assert hidden_custom.id not in store2.hidden_custom_ids()
+    assert hidden_custom.id not in store2.load_preferences().get("hidden_custom_presets", [])
+
+    # Resetting order & visibility unhides remaining custom preset as well as built-ins
+    store2.reset_order_and_visibility()
+    assert store2.hidden_preset_ids() == set()
+    assert clone.id in [p.id for p in store2.list_presets()]
 
 
 def test_pyside6_minimalist_preset_bar_manager_dialog_and_startup_persistence(tmp_path: Path) -> None:
@@ -1261,16 +1282,39 @@ def test_pyside6_minimalist_preset_bar_manager_dialog_and_startup_persistence(tm
     win._on_row_override_preset_changed(job.id, "print")
     assert win.queue_widget.get_job(job.id).override_label == "Print / Prepress"
 
-    # 1. Dirty tracking: tweaking quality marks preset modified, reveals Revert, and reverts cleanly
+    # 1. Preset bar has no standalone Save/Update button; dirty tracking reveals Revert and updates ⋯ menu
+    assert not hasattr(sp, "btn_save_preset")
     assert sp.is_preset_dirty() is False
     assert sp.btn_revert_preset.isHidden() is True
-    assert sp.btn_save_preset.text() == "Save…"
     orig_q = sp.slider_quality.value()
+
+    # Built-in clean ⋯ menu assertions
+    menu_bi_clean = sp._build_preset_quick_menu()
+    assert menu_bi_clean.toolTipsVisible() is True
+    acts_bi_clean = {a.text(): a for a in menu_bi_clean.actions() if not a.isSeparator()}
+    assert acts_bi_clean["Update Custom Preset"].isEnabled() is False
+    assert acts_bi_clean["Save as New Preset…"].isEnabled() is True
+    assert acts_bi_clean["Revert Unsaved Changes"].isEnabled() is False
+    assert acts_bi_clean["Rename / Edit Description…"].isEnabled() is False
+    assert acts_bi_clean["Customize (Clone && Hide Built-in)"].isEnabled() is True
+    cur_bi = sp.current_preset()
+    assert cur_bi is not None and cur_bi.builtin
+    assert acts_bi_clean[f'Hide "{cur_bi.name}"'].isEnabled() is True
+    assert acts_bi_clean["Export Current Preset…"].isEnabled() is True
+    for txt, act in acts_bi_clean.items():
+        assert "<qt>" in act.toolTip(), f"Menu action {txt!r} missing rich tooltip"
+
     sp.slider_quality.setValue(44)
     app.processEvents()
     assert sp.is_preset_dirty() is True
     assert sp.btn_revert_preset.isHidden() is False
     assert "•" in sp.combo_preset.currentText()
+
+    # Built-in dirty ⋯ menu: Update stays disabled, Revert becomes enabled
+    menu_bi_dirty = sp._build_preset_quick_menu()
+    acts_bi_dirty = {a.text(): a for a in menu_bi_dirty.actions() if not a.isSeparator()}
+    assert acts_bi_dirty["Update Custom Preset"].isEnabled() is False
+    assert acts_bi_dirty["Revert Unsaved Changes"].isEnabled() is True
 
     sp.btn_revert_preset.click()
     app.processEvents()
@@ -1278,7 +1322,7 @@ def test_pyside6_minimalist_preset_bar_manager_dialog_and_startup_persistence(tm
     assert sp.slider_quality.value() == orig_q
     assert sp.btn_revert_preset.isHidden() is True
 
-    # 2. Customize built-in (clone & hide) via quick menu action, then test primary Update mode
+    # 2. Customize built-in (clone & hide), then test Update & Rename/Edit Description in ⋯ menu
     sp.select_preset_by_id("ebook")
     sp._customize_current_builtin()
     app.processEvents()
@@ -1286,16 +1330,65 @@ def test_pyside6_minimalist_preset_bar_manager_dialog_and_startup_persistence(tm
     assert cur_custom is not None and not cur_custom.builtin
     assert "ebook" in store.hidden_builtin_ids()
 
+    # Custom clean ⋯ menu: Update disabled, Rename enabled, Customize absent, Hide & Delete both enabled
+    menu_cust_clean = sp._build_preset_quick_menu()
+    acts_cust_clean = {a.text(): a for a in menu_cust_clean.actions() if not a.isSeparator()}
+    assert acts_cust_clean[f'Update "{cur_custom.name}"'].isEnabled() is False
+    assert acts_cust_clean["Rename / Edit Description…"].isEnabled() is True
+    assert "Customize (Clone && Hide Built-in)" not in acts_cust_clean
+    assert acts_cust_clean[f'Hide "{cur_custom.name}"'].isEnabled() is True
+    assert acts_cust_clean[f'Delete "{cur_custom.name}"'].isEnabled() is True
+
     sp.slider_quality.setValue(61)
     app.processEvents()
     assert sp.is_preset_dirty() is True
-    assert sp.btn_save_preset.text() == "Update"
-    assert sp.btn_save_preset.height() >= sp.btn_save_preset.sizeHint().height()
-    sp.btn_save_preset.click()  # Updates active custom preset in place
+    menu_cust_dirty = sp._build_preset_quick_menu()
+    acts_cust_dirty = {a.text(): a for a in menu_cust_dirty.actions() if not a.isSeparator()}
+    assert acts_cust_dirty[f'Update "{cur_custom.name}"'].isEnabled() is True
+    acts_cust_dirty[f'Update "{cur_custom.name}"'].trigger()
     app.processEvents()
     assert sp.is_preset_dirty() is False
-    assert sp.btn_save_preset.text() == "Save…"
     assert sp.current_preset().settings.images.quality == 61
+
+    menu_cust_after = sp._build_preset_quick_menu()
+    acts_cust_after = {a.text(): a for a in menu_cust_after.actions() if not a.isSeparator()}
+    assert acts_cust_after[f'Update "{cur_custom.name}"'].isEnabled() is False
+
+    # Rename / Edit Description while dirty must NOT overwrite saved compression settings,
+    # and '&' in preset name must be escaped as '&&' in QMenu labels.
+    sp.slider_quality.setValue(48)
+    app.processEvents()
+    assert sp.is_preset_dirty() is True
+
+    from PySide6.QtWidgets import QInputDialog
+
+    orig_get_text = QInputDialog.getText
+    orig_prompt_desc = sp._prompt_preset_description
+    try:
+        QInputDialog.getText = staticmethod(lambda *_a, **_kw: ("Books & Scans", True))  # type: ignore[assignment]
+        sp._prompt_preset_description = lambda _init: ("Custom book & scan notes.", True)  # type: ignore[method-assign]
+        acts_cust_after["Rename / Edit Description…"].trigger()
+    finally:
+        QInputDialog.getText = orig_get_text  # type: ignore[assignment]
+        sp._prompt_preset_description = orig_prompt_desc  # type: ignore[method-assign]
+    app.processEvents()
+
+    renamed_custom = sp.current_preset()
+    assert renamed_custom is not None
+    assert renamed_custom.name == "Books & Scans"
+    assert renamed_custom.description == "Custom book & scan notes."
+    assert renamed_custom.settings.images.quality == 61  # preserved, NOT overwritten by 48
+    assert sp.is_preset_dirty() is True
+    menu_renamed = sp._build_preset_quick_menu()
+    acts_renamed = {a.text(): a for a in menu_renamed.actions() if not a.isSeparator()}
+    assert 'Update "Books && Scans"' in acts_renamed
+    assert acts_renamed['Update "Books && Scans"'].isEnabled() is True
+    assert 'Hide "Books && Scans"' in acts_renamed
+    assert 'Delete "Books && Scans"' in acts_renamed
+    sp.btn_revert_preset.click()
+    app.processEvents()
+    assert sp.is_preset_dirty() is False
+    assert sp.slider_quality.value() == 61
 
     # 3. PresetManagerDialog tooltip coverage, reordering custom to top, inline rename, and hiding all built-ins
     mgr = PresetManagerDialog(
@@ -1390,13 +1483,73 @@ def test_pyside6_minimalist_preset_bar_manager_dialog_and_startup_persistence(tm
     assert q_combo.currentText() == "Custom (Print / Prepress)"
     assert any(q_combo.itemText(i) == "My Studio Profile" for i in range(q_combo.count()))
 
-    # Hide/remove the remaining custom preset -> zero-preset manual "Custom Settings" mode preserves tab values
-    store.delete_custom_preset(cur_custom.id)
-    sp._reload_presets(select_id=None, load_selected=False)
+    # Custom preset can be hidden/unhidden via PresetManagerDialog button & checkbox, AND via ⋯ menu
+    assert mgr.selected_preset() is not None and mgr.selected_preset().id == cur_custom.id
+    custom_row_item = mgr.list_widget.currentItem()
+    assert custom_row_item is not None
+    assert bool(custom_row_item.flags() & Qt.ItemFlag.ItemIsUserCheckable) is True
+    assert custom_row_item.checkState() == Qt.CheckState.Checked
+    assert mgr.btn_toggle_custom_vis.text() == "Hide Preset"
+    assert "Shown" in mgr.lbl_custom_status.text()
+
+    # Hide custom preset via detail button -> enters zero-preset manual mode while preserving preset in store
+    mgr.btn_toggle_custom_vis.click()
     app.processEvents()
+    assert cur_custom.id in store.hidden_custom_ids()
     assert sp.presets() == []
     assert sp.selected_preset_id() == CUSTOM_MANUAL_PRESET_ID
     assert sp.combo_preset.itemText(0) == "Custom Settings"
+    assert mgr.btn_toggle_custom_vis.text() == "Show Preset"
+    assert "Hidden" in mgr.lbl_custom_status.text()
+    assert mgr.list_widget.currentItem().checkState() == Qt.CheckState.Unchecked
+    # ⋯ menu hidden counter includes both hidden built-ins (6) and hidden custom preset (1) = 7
+    menu_all_hidden = sp._build_preset_quick_menu()
+    acts_all_hidden = {a.text(): a for a in menu_all_hidden.actions() if not a.isSeparator()}
+    assert "Manage Compression Presets… (7 hidden)" in acts_all_hidden
+
+    # Setting a hidden custom preset as Startup Default automatically unhides it
+    mgr.btn_set_startup.click()
+    app.processEvents()
+    assert cur_custom.id not in store.hidden_custom_ids()
+    assert mgr.btn_toggle_custom_vis.text() == "Hide Preset"
+    assert any(p.id == cur_custom.id for p in sp.presets())
+
+    # Unchecking and re-checking the custom preset checkbox in the manager list hides & restores it
+    mgr.list_widget.currentItem().setCheckState(Qt.CheckState.Unchecked)
+    app.processEvents()
+    assert cur_custom.id in store.hidden_custom_ids()
+    assert sp.presets() == []
+    mgr.list_widget.currentItem().setCheckState(Qt.CheckState.Checked)
+    app.processEvents()
+    assert cur_custom.id not in store.hidden_custom_ids()
+    assert any(p.id == cur_custom.id for p in sp.presets())
+
+    # Hide the remaining custom preset via ⋯ quick menu -> zero-preset manual "Custom Settings" mode preserves tab values
+    menu_before_hide = sp._build_preset_quick_menu()
+    acts_before_hide = {a.text(): a for a in menu_before_hide.actions() if not a.isSeparator()}
+    acts_before_hide['Hide "My Studio Profile"'].trigger()
+    app.processEvents()
+    assert cur_custom.id in store.hidden_custom_ids()
+    assert len(store.load_custom_presets()) == 1  # hidden, not deleted
+    assert sp.presets() == []
+    assert sp.selected_preset_id() == CUSTOM_MANUAL_PRESET_ID
+    assert sp.combo_preset.itemText(0) == "Custom Settings"
+
+    menu_manual = sp._build_preset_quick_menu()
+    acts_manual = {a.text(): a for a in menu_manual.actions() if not a.isSeparator()}
+    for disabled_lbl in (
+        "Update Custom Preset",
+        "Revert Unsaved Changes",
+        "Rename / Edit Description…",
+        "Duplicate Preset",
+        "★ Set as Startup Default",
+        "Hide / Delete Preset",
+    ):
+        assert acts_manual[disabled_lbl].isEnabled() is False
+        assert "<qt>" in acts_manual[disabled_lbl].toolTip()
+    assert acts_manual["Save as New Preset…"].isEnabled() is True
+    assert acts_manual["Export Current Settings…"].isEnabled() is True
+
     sp.spin_color_dpi.setValue(222)
     sp.slider_quality.setValue(77)
     sp.edit_suffix.setText("_temporary_suffix")  # Output tab setting (must NOT persist per spec)

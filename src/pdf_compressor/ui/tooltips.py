@@ -429,18 +429,18 @@ SETTINGS_TOOLTIPS: dict[str, str] = {
         tip="Hover over individual items inside the dropdown to see each preset's exact details.",
     ),
     "btn_save_preset": format_tooltip(
-        "Save Custom Preset",
-        "Save all current settings across every tab as a reusable custom preset stored in custom_presets.json (alongside PDFCompressor.exe in the portable build, or in %APPDATA%\\PDFCompressor\\ otherwise).",
-        tip="When a custom preset has unsaved tweaks, this button switches to 'Update' to save changes in place; use the ⋯ menu next to it for 'Save as New Preset…'.",
+        "Save as New Preset",
+        "Save all current settings across every tab as a new reusable custom preset stored in custom_presets.json (alongside PDFCompressor.exe in the portable build, or in %APPDATA%\\PDFCompressor\\ otherwise).",
+        tip="Use 'Update' when modifying an existing custom preset in place.",
     ),
     "btn_update_preset": format_tooltip(
         "Update Active Custom Preset",
         "Save your modified tab settings directly into the currently selected custom preset.",
-        tip="Open the ⋯ menu and choose 'Save as New Preset…' if you want to keep the original unchanged.",
+        tip="Choose 'Save as New Preset…' instead if you want to keep the original unchanged.",
     ),
     "btn_preset_menu": format_tooltip(
         "Preset Actions & Manage Presets (⋯)",
-        "Open the minimalist preset menu to update, revert, duplicate, customize or hide built-in presets, pin a startup default (★), import/export JSON presets, or open Manage Compression Presets.",
+        "Open the preset menu to update, save as new, revert, rename/edit description, duplicate, customize built-in presets, hide or delete presets, pin a startup default (★), import/export JSON presets, or open Manage Compression Presets.",
     ),
     "btn_revert_preset": format_tooltip(
         "Revert Unsaved Preset Changes",
@@ -459,17 +459,29 @@ SETTINGS_TOOLTIPS: dict[str, str] = {
         "Hide Built-in Preset",
         "Hide this built-in preset from the Settings Panel and Queue Override dropdowns. Hidden built-ins can be restored anytime in Manage Compression Presets and remain usable via CLI --preset.",
     ),
+    "btn_hide_custom_preset": format_tooltip(
+        "Hide Custom Preset",
+        "Hide this custom preset from the Settings Panel and Queue Override dropdowns without deleting it. Hidden presets can be restored anytime in Manage Compression Presets.",
+    ),
     "btn_imp_preset": format_tooltip(
         "Import Preset or Pack JSON",
         "Load a single .json preset file or a multi-preset pack .json bundle from disk into your custom presets list.",
     ),
     "btn_exp_preset": format_tooltip(
         "Export Preset JSON",
-        "Save the current settings configuration to a portable .json file for backup or sharing.",
+        "Save the active preset (or current manual settings) with the current tab values to a portable .json file for backup or sharing.",
+    ),
+    "menu_rename_preset": format_tooltip(
+        "Rename / Edit Description",
+        "Edit the display name and description notes of the active custom preset without altering its saved compression settings.",
+    ),
+    "menu_manage_presets": format_tooltip(
+        "Manage Compression Presets",
+        "Open the Preset Manager dialog to reorder presets, hide or restore built-in and custom presets, edit names & descriptions, configure launch behavior, and export preset packs.",
     ),
     "mgr_list": format_tooltip(
         "Ordered Presets List",
-        "Drag rows (or use ↑ Up / ↓ Down) to rearrange presets across every dropdown, including placing custom presets above built-ins. Uncheck any built-in preset to hide it.",
+        "Drag rows (or use ↑ Up / ↓ Down) to rearrange presets across every dropdown, including placing custom presets above built-ins. Uncheck any preset to hide it.",
     ),
     "mgr_move_up": format_tooltip(
         "Move Preset Up",
@@ -486,7 +498,7 @@ SETTINGS_TOOLTIPS: dict[str, str] = {
     ),
     "mgr_reset_order": format_tooltip(
         "Reset Order & Visibility",
-        "Restore all hidden built-in presets and reset the dropdown order back to built-ins followed by custom presets.",
+        "Restore all hidden built-in and custom presets and reset the dropdown order back to built-ins followed by custom presets.",
     ),
     "mgr_import": format_tooltip(
         "Import Preset or Pack JSON",
@@ -498,7 +510,7 @@ SETTINGS_TOOLTIPS: dict[str, str] = {
     ),
     "mgr_export_pack": format_tooltip(
         "Export Custom Preset Pack",
-        "Export all custom presets (along with your current sort order and hidden built-in visibility) into a single portable .json pack.",
+        "Export all custom presets (along with your current sort order and hidden preset visibility) into a single portable .json pack.",
     ),
     "mgr_set_startup": format_tooltip(
         "Set as Startup Default (★)",
@@ -511,6 +523,10 @@ SETTINGS_TOOLTIPS: dict[str, str] = {
     "mgr_toggle_single_vis": format_tooltip(
         "Toggle Built-in Visibility",
         "Show or hide the selected built-in preset in the Settings Panel and Queue Override dropdowns.",
+    ),
+    "mgr_toggle_custom_vis": format_tooltip(
+        "Toggle Custom Preset Visibility",
+        "Show or hide the selected custom preset in the Settings Panel and Queue Override dropdowns without deleting it.",
     ),
     "mgr_edit_name": format_tooltip(
         "Custom Preset Name",
